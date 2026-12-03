@@ -3,4 +3,5 @@
     <string name="app_name">TeamVlog</string>
     <string name="widget_label">TeamVlog Rápido</string>
     <string name="widget_description">Atalho direto para gravar clipes 16:9 e acompanhar o resumo da equipe.</string>
+    <string name="widget_quick_record">Abrir câmera do TeamVlog</string>
 </resources>

@@ -6,6 +6,9 @@
     <files-path
         name="exports"
         path="exports/" />
+    <external-path
+        name="legacy_gallery_exports"
+        path="Movies/TeamVlog/" />
     <cache-path
         name="cache"
         path="." />
