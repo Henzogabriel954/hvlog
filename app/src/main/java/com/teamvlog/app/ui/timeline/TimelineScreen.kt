@@ -82,7 +82,7 @@ fun TimelineScreen(
         is PeriodKind.Hours24 -> TimelineFilter.HOURS_24
         is PeriodKind.Hours48 -> TimelineFilter.HOURS_48
         is PeriodKind.CalendarMonth -> TimelineFilter.MONTH
-        is PeriodKind.CustomRange -> TimelineFilter.HOURS_24
+        is PeriodKind.CustomRange, is PeriodKind.Project -> TimelineFilter.HOURS_24
     }
 
     Column(modifier.fillMaxSize()) {

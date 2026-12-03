@@ -45,6 +45,7 @@ internal fun PeriodKind.title(): String = when (this) {
         .format(DateTimeFormatter.ofPattern("MMMM uuuu", BrazilianPortuguese))
         .replaceFirstChar { it.titlecase(BrazilianPortuguese) }
     is PeriodKind.CustomRange -> "Período personalizado"
+    is PeriodKind.Project -> "Projeto"
 }
 
 internal fun PeriodKind.exportRange(): LongRange = when (this) {
@@ -57,6 +58,7 @@ internal fun PeriodKind.exportRange(): LongRange = when (this) {
         start..end
     }
     is PeriodKind.CustomRange -> startMs..endMs
+    is PeriodKind.Project -> 0L..System.currentTimeMillis()
 }
 
 internal fun YearMonth.period(zone: ZoneId): PeriodKind.CalendarMonth =

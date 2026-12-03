@@ -39,6 +39,13 @@ sealed interface PeriodKind {
         val endMs: Long,
         val utcOffsetSeconds: Int,
     ) : PeriodKind
+
+    @Serializable
+    @SerialName("project")
+    data class Project(
+        val projectId: String,
+        val utcOffsetSeconds: Int,
+    ) : PeriodKind
 }
 
 @Serializable
@@ -115,6 +122,30 @@ data class NormalizedCropRect(
 )
 
 @Serializable
+data class ProjectRecord(
+    val id: String,
+    val name: String,
+    val durationHours: Int,
+    val startsAtMs: Long,
+    val endsAtMs: Long,
+    val utcOffsetSeconds: Int,
+    val clipCount: Int = 0,
+    val totalDurationMs: Long = 0L,
+    val latestThumbnailPath: String? = null,
+    val isActive: Boolean = false,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+data class CreateProjectRequest(
+    val name: String,
+    val durationHours: Int,
+    val startsAtMs: Long,
+    val utcOffsetSeconds: Int,
+)
+
+@Serializable
 data class ClipRecord(
     val id: String,
     val collaboratorId: String,
@@ -129,6 +160,7 @@ data class ClipRecord(
     val width: Int,
     val height: Int,
     val isLandscapeNormalized: Boolean,
+    val projectId: String? = null,
     val projectTag: String? = null,
     val syncStatus: SyncStatus,
     val createdAtMs: Long,
@@ -161,6 +193,8 @@ data class WidgetSnapshot(
     val totalDurationMs: Long,
     val lastClipTimeLabel: String? = null,
     val latestThumbnailPath: String? = null,
+    val activeProjectId: String? = null,
+    val projectEndsAtMs: Long? = null,
 )
 
 @Serializable
@@ -176,6 +210,7 @@ data class RenderPlanRequest(
     val showCollaboratorTag: Boolean = false,
     val muteOriginalAudio: Boolean = false,
     val resolution: ResolutionPreset = ResolutionPreset.FHD_1080P,
+    val projectId: String? = null,
 )
 
 @Serializable
@@ -211,6 +246,7 @@ data class RecordExportRequest(
     val totalDurationMs: Long,
     val outputPath: String,
     val mediaStoreUri: String? = null,
+    val projectId: String? = null,
 )
 
 @Serializable
@@ -223,6 +259,7 @@ data class ExportRecord(
     val totalDurationMs: Long,
     val outputPath: String,
     val mediaStoreUri: String? = null,
+    val projectId: String? = null,
     val createdAtMs: Long,
 )
 
@@ -230,6 +267,10 @@ data class ExportRecord(
 data class AppSettings(
     val collaboratorId: String = "local-user",
     val collaboratorName: String = "Equipe",
+    val collaboratorFirstName: String = "",
+    val collaboratorLastName: String = "",
+    val profileCompleted: Boolean = false,
+    val activeProjectId: String? = null,
     val defaultDurationSeconds: Int = 3,
     val resolution: ResolutionPreset = ResolutionPreset.FHD_1080P,
     val timestampFormat: TimestampFormat = TimestampFormat.HM_COLON,
@@ -260,6 +301,7 @@ data class RegisterClipRequest(
     val sourceWidth: Int,
     val sourceHeight: Int,
     val sourceRotationDeg: Int,
+    val projectId: String? = null,
     val projectTag: String? = null,
 )
 
@@ -277,6 +319,7 @@ data class MarkNormalizedRequest(
 data class ListClipsFilter(
     val period: PeriodKind,
     val includeDeleted: Boolean = false,
+    val projectId: String? = null,
 )
 
 @Serializable

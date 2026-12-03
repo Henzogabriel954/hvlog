@@ -90,3 +90,27 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }
+
+val verifyRustJniLibs by tasks.registering {
+    group = "verification"
+    description = "Verify prebuilt Rust JNI shared libraries exist for all packaged ABIs."
+    doLast {
+        val abis = listOf("arm64-v8a", "x86_64")
+        val missing = abis.filter { abi ->
+            !file("src/main/jniLibs/$abi/libvlog_core.so").isFile
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Missing libvlog_core.so for ABIs: ${missing.joinToString()}. " +
+                    "Run `source scripts/env_ssd.sh && ./scripts/build_rust_android.sh` first."
+            )
+        }
+    }
+}
+
+tasks.matching {
+    it.name == "mergeDebugJniLibFolders" || it.name == "mergeReleaseJniLibFolders"
+}.configureEach {
+    dependsOn(verifyRustJniLibs)
+}
+
