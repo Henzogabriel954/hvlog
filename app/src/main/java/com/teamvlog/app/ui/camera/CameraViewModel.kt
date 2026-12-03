@@ -34,6 +34,7 @@ class CameraViewModel(
     private val _message = MutableStateFlow<String?>(null)
     val message = _message.asStateFlow()
 
+    val activeProject = repository.activeProjectFlow
     val capture = controller.captureState
     val controls = controller.controlsState
 
@@ -64,15 +65,18 @@ class CameraViewModel(
             }
         }
         viewModelScope.launch {
-            combine(repository.clipsFlow, recentClipsRevision) { _, _ -> hours24(now()) }
-                .collectLatest { period ->
+            combine(repository.clipsFlow, recentClipsRevision, activeProject) { _, _, project -> project }
+                .collectLatest { project ->
+                    val recentPeriod = hours24(now())
+                    val period = project?.let { PeriodKind.Project(it.id, recentPeriod.utcOffsetSeconds) } ?: recentPeriod
                     val clips = repository.listClips(period).getOrNull() ?: return@collectLatest
                     _recentClips.value = clips
                     val latest = clips.maxByOrNull { it.recordedAtMs }
-                    if (latest != null) {
+                    if (project != null || latest != null) {
                         _latestClip.value = latest
+                        archiveChecked = false
                     } else if (!archiveChecked) {
-                        val archive = PeriodKind.CustomRange(0, period.anchorMs, period.utcOffsetSeconds)
+                        val archive = PeriodKind.CustomRange(0, recentPeriod.anchorMs, recentPeriod.utcOffsetSeconds)
                         repository.listClips(archive).onSuccess {
                             _latestClip.value = it.maxByOrNull { clip -> clip.recordedAtMs }
                             archiveChecked = true
@@ -106,6 +110,7 @@ class CameraViewModel(
         _message.value = null
         awaitingRecordingResult = true
         val resolution = repository.settingsFlow.value.resolution
+        val project = activeProject.value
         controller.startTimedRecording(
             targetDurationSec = duration.value,
             onClipSaved = { raw ->
@@ -122,6 +127,8 @@ class CameraViewModel(
                             sourceHeight = raw.sourceHeight,
                             sourceRotationDeg = raw.sourceRotationDeg,
                             targetResolution = resolution,
+                            projectTag = project?.name,
+                            projectId = project?.id,
                         ).onFailure { _message.value = "Não foi possível salvar o clipe." }
                     } finally {
                         _saving.value = false

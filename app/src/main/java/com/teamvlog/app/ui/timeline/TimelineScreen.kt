@@ -60,11 +60,16 @@ import com.teamvlog.app.ui.common.mediaItem
 import com.teamvlog.app.ui.common.secondsLabel
 import com.teamvlog.app.ui.common.title
 import com.teamvlog.app.ui.theme.CameraDigits
+import com.teamvlog.app.ui.projects.ProjectCompleteLabel
+import com.teamvlog.app.ui.projects.ProjectDeadlineFormat
+import com.teamvlog.app.ui.projects.rememberProjectClock
+import com.teamvlog.app.ui.projects.remainingHours
 import com.teamvlog.app.ui.theme.StudioBlack
 import com.teamvlog.app.ui.theme.StudioBorder
 import com.teamvlog.app.ui.theme.StudioMuted
 import com.teamvlog.app.ui.theme.StudioPanel
 import com.teamvlog.app.ui.theme.TimestampAmber
+import java.time.Instant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,9 +77,11 @@ fun TimelineScreen(
     viewModel: TimelineViewModel,
     onBack: () -> Unit,
     onEdit: (PeriodKind) -> Unit,
+    onProjects: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val activeProject by viewModel.activeProject.collectAsStateWithLifecycle()
     var previewId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val total = remember(state.clips) { state.clips.sumOf { it.effectiveDurationMs } }
@@ -82,17 +89,22 @@ fun TimelineScreen(
         is PeriodKind.Hours24 -> TimelineFilter.HOURS_24
         is PeriodKind.Hours48 -> TimelineFilter.HOURS_48
         is PeriodKind.CalendarMonth -> TimelineFilter.MONTH
-        is PeriodKind.CustomRange, is PeriodKind.Project -> TimelineFilter.HOURS_24
+        is PeriodKind.Project -> TimelineFilter.PROJECT
+        is PeriodKind.CustomRange -> TimelineFilter.HOURS_24
     }
 
     Column(modifier.fillMaxSize()) {
-        StudioHeader(onBack, "Clipes")
+        StudioHeader(onBack, "Clipes") {
+            TextButton(onClick = onProjects) { Text("Projetos") }
+        }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             TimelineFilter.entries.forEachIndexed { index, option ->
                 SegmentedButton(
                     shape = SegmentedButtonDefaults.itemShape(index, TimelineFilter.entries.size),
                     onClick = { viewModel.selectFilter(option) },
                     selected = option == filter,
+                    enabled = option != TimelineFilter.PROJECT || activeProject != null,
+                    icon = {},
                     label = { Text(option.label) },
                 )
             }
@@ -121,6 +133,32 @@ fun TimelineScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val project = activeProject?.takeIf { it.id == (state.period as? PeriodKind.Project)?.projectId }
+            if (project != null) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    val now by rememberProjectClock()
+                    val remaining = project.remainingHours(now.toInstant().toEpochMilli())
+                    Surface(
+                        color = StudioPanel,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, StudioBorder),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(project.name, style = MaterialTheme.typography.titleLarge)
+                            val deadline = Instant.ofEpochMilli(project.endsAtMs).atZone(now.zone)
+                                .format(ProjectDeadlineFormat)
+                            Text(
+                                if (remaining == null) "Terminou em $deadline" else "Termina em $deadline",
+                                color = StudioMuted,
+                            )
+                            Text(
+                                remaining?.let { "Faltam ${it}h" } ?: ProjectCompleteLabel,
+                                color = TimestampAmber,
+                            )
+                        }
+                    }
+                }
+            }
             if (filter == TimelineFilter.HOURS_24 && !state.loading) {
                 val ring = state.ring
                 if (ring != null) {

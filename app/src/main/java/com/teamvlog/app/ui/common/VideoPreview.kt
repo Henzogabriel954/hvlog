@@ -130,9 +130,10 @@ internal fun VideoPreview(
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     setShowNextButton(false)
                     setShowPreviousButton(false)
-                    this.player = player
                 }
             },
+            update = { view -> if (view.player !== player) view.player = player },
+            onRelease = { it.player = null },
         )
         overlay()
         if (playbackFailed) {

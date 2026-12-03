@@ -4,8 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import androidx.glance.appwidget.updateAll
+import com.teamvlog.app.TeamVlogApp
 import com.teamvlog.app.core.contract.WidgetPeriod
 import com.teamvlog.app.core.contract.WidgetSnapshot
+import java.time.ZonedDateTime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
@@ -14,14 +17,45 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 object VlogWidgetUpdater {
+    @Volatile
+    var snapshotProvider: (suspend () -> WidgetSnapshot?)? = null
+
     suspend fun refresh(context: Context, snapshot: WidgetSnapshot) {
-        val appContext = context.applicationContext
+        persist(context.applicationContext, snapshot)
+        VlogAppWidget().updateAll(context.applicationContext)
+    }
+
+    internal suspend fun load(context: Context): WidgetSnapshot {
+        val fresh = try {
+            val provider = snapshotProvider
+            if (provider != null) {
+                provider()
+            } else {
+                // The widget may start an application process before an activity has opened.
+                val app = context.applicationContext as? TeamVlogApp
+                val now = ZonedDateTime.now()
+                app?.dependencies?.repository
+                    ?.getWidgetSnapshot(now.toInstant().toEpochMilli(), now.offset.totalSeconds)
+                    ?.getOrNull()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (fresh != null) {
+            persist(context, fresh)
+            return fresh
+        }
+        return read(context)
+    }
+
+    private suspend fun persist(context: Context, snapshot: WidgetSnapshot) {
         withContext(Dispatchers.IO) {
-            preferences(appContext).edit(commit = true) {
+            preferences(context).edit(commit = true) {
                 putString(SnapshotKey, Json.encodeToString(WidgetSnapshot.serializer(), snapshot))
             }
         }
-        VlogAppWidget().updateAll(appContext)
     }
 
     internal fun snapshots(context: Context) = callbackFlow {

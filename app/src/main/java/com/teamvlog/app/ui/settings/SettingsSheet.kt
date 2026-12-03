@@ -12,6 +12,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,6 +35,7 @@ import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.core.contract.WidgetPeriod
 import com.teamvlog.app.ui.common.ChipRow
 import com.teamvlog.app.ui.common.label
+import com.teamvlog.app.ui.onboarding.withProfile
 import com.teamvlog.app.ui.theme.StudioBorder
 import com.teamvlog.app.ui.theme.StudioMuted
 import com.teamvlog.app.ui.theme.StudioPanel
@@ -42,10 +44,11 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit) {
+fun SettingsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit, onProjects: () -> Unit) {
     val settings by repository.settingsFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var name by rememberSaveable(settings.collaboratorName) { mutableStateOf(settings.collaboratorName) }
+    var firstName by rememberSaveable(settings.collaboratorFirstName) { mutableStateOf(settings.collaboratorFirstName) }
+    var lastName by rememberSaveable(settings.collaboratorLastName) { mutableStateOf(settings.collaboratorLastName) }
     var duration by rememberSaveable(settings.defaultDurationSeconds) {
         mutableStateOf(settings.defaultDurationSeconds.coerceIn(2, 5))
     }
@@ -78,13 +81,24 @@ fun SettingsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit) {
         ) {
             Text("Ajustes", style = MaterialTheme.typography.headlineMedium)
             OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
+                value = firstName,
+                onValueChange = { firstName = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Nome do colaborador") },
+                label = { Text("Nome") },
                 singleLine = true,
                 enabled = !saving,
             )
+            OutlinedTextField(
+                value = lastName,
+                onValueChange = { lastName = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Sobrenome") },
+                singleLine = true,
+                enabled = !saving,
+            )
+            OutlinedButton(onClick = onProjects, enabled = !saving, modifier = Modifier.fillMaxWidth()) {
+                Text("Gerenciar projetos")
+            }
             SettingsOption("Duração padrão") {
                 ChipRow((2..5).toList(), duration, { "${it}s" }, { duration = it })
             }
@@ -120,10 +134,10 @@ fun SettingsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit) {
             }
             Button(
                 onClick = {
+                    val profile = repository.settingsFlow.value.withProfile(firstName, lastName) ?: return@Button
                     saving = true
                     saveFailed = false
-                    val updated = repository.settingsFlow.value.copy(
-                        collaboratorName = name.trim(),
+                    val updated = profile.copy(
                         defaultDurationSeconds = duration,
                         resolution = resolution,
                         widgetPeriod = widgetPeriod,
@@ -137,7 +151,7 @@ fun SettingsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit) {
                         if (result.isSuccess) onDismiss() else saveFailed = true
                     }
                 },
-                enabled = name.isNotBlank() && !saving,
+                enabled = firstName.isNotBlank() && lastName.isNotBlank() && !saving,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (saving) "Salvando..." else "Salvar ajustes") }
         }

@@ -35,7 +35,6 @@ import androidx.glance.unit.ColorProvider
 import com.teamvlog.app.MainActivity
 import com.teamvlog.app.R
 import com.teamvlog.app.core.contract.TeamVlogActions
-import com.teamvlog.app.core.contract.WidgetPeriod
 import com.teamvlog.app.core.contract.WidgetSnapshot
 import com.teamvlog.app.ui.common.clipCountLabel
 import com.teamvlog.app.ui.common.durationLabel
@@ -45,7 +44,7 @@ import kotlinx.coroutines.withContext
 class VlogAppWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val initial = withContext(Dispatchers.IO) {
-            val snapshot = VlogWidgetUpdater.read(context)
+            val snapshot = VlogWidgetUpdater.load(context)
             snapshot to loadThumbnail(snapshot.latestThumbnailPath)
         }
         provideContent {
@@ -73,12 +72,6 @@ private fun WidgetContent(snapshot: WidgetSnapshot, thumbnail: Bitmap?) {
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         },
     )
-    val label = when (snapshot.periodKind) {
-        WidgetPeriod.HOURS_24 -> "Hoje · 24h"
-        WidgetPeriod.HOURS_48 -> "Últimas 48h"
-        WidgetPeriod.MONTH -> "Mês"
-    }
-
     Box(
         GlanceModifier.fillMaxSize().appWidgetBackground().background(ImageProvider(R.drawable.widget_preview_bg))
             .cornerRadius(20.dp),
@@ -95,7 +88,7 @@ private fun WidgetContent(snapshot: WidgetSnapshot, thumbnail: Bitmap?) {
         }
         Box(GlanceModifier.fillMaxSize().padding(9.dp), contentAlignment = Alignment.TopCenter) {
             Text(
-                label, maxLines = 1,
+                snapshot.periodLabel, maxLines = 1,
                 style = TextStyle(color = ColorProvider(Color(0xFFF4F4F6)), fontSize = 12.sp, fontWeight = FontWeight.Medium),
             )
         }

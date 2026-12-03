@@ -89,12 +89,17 @@ private val BatchTrimOptions = linkedMapOf<Long?, String>(
 fun CompileEditorScreen(
     viewModel: CompileEditorViewModel,
     onBack: () -> Unit,
-    onExport: (RenderPlan, PeriodKind) -> Unit,
+    onExport: (RenderPlan, PeriodKind, String?, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val request = state.request
     val plan = state.plan
+    val projects by viewModel.projects.collectAsStateWithLifecycle()
+    val activeProject by viewModel.activeProject.collectAsStateWithLifecycle()
+    val project = request.projectId?.let { id ->
+        activeProject?.takeIf { it.id == id } ?: projects.firstOrNull { it.id == id }
+    }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectionRevision by remember { mutableStateOf(0) }
     var trimId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -102,12 +107,12 @@ fun CompileEditorScreen(
     val context = LocalContext.current
     var pendingExport by remember { mutableStateOf<Pair<RenderPlan, PeriodKind>?>(null) }
     val legacyStoragePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        pendingExport?.let { (pendingPlan, period) -> onExport(pendingPlan, period) }
+        pendingExport?.let { (pendingPlan, period) -> onExport(pendingPlan, period, request.projectId, project?.name) }
         pendingExport = null
     }
 
     Column(modifier.fillMaxSize()) {
-        StudioHeader(onBack, request.period.title()) {
+        StudioHeader(onBack, project?.name ?: request.period.title()) {
             StudioPill(durationLabel(plan?.totalDurationMs ?: 0L), style = CameraDigits)
             Button(
                 onClick = {
@@ -119,7 +124,7 @@ fun CompileEditorScreen(
                             pendingExport = plan to request.period
                             legacyStoragePermission.launch(permission)
                         } else {
-                            onExport(plan, request.period)
+                            onExport(plan, request.period, request.projectId, project?.name)
                         }
                     }
                 },

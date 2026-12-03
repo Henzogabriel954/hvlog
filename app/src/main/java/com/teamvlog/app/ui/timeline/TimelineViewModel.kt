@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.teamvlog.app.core.contract.ClipRecord
 import com.teamvlog.app.core.contract.PeriodKind
+import com.teamvlog.app.core.contract.ProjectRecord
 import com.teamvlog.app.core.contract.TwentyFourHourRing
 import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.ui.common.hours24
@@ -15,10 +16,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class TimelineFilter(val label: String) {
+    PROJECT("Projeto"),
     HOURS_24("24 horas"),
     HOURS_48("48 horas"),
     MONTH("Mês"),
@@ -37,14 +40,20 @@ class TimelineViewModel(
     private val repository: VlogRepositoryApi,
     private val now: () -> ZonedDateTime = { ZonedDateTime.now() },
 ) : ViewModel() {
-    private val period = MutableStateFlow<PeriodKind>(hours24(now()))
+    val activeProject = repository.activeProjectFlow
+    private val period = MutableStateFlow(defaultPeriod(activeProject.value))
     private val revision = MutableStateFlow(0)
     private val _state = MutableStateFlow(TimelineState(period.value))
     val state = _state.asStateFlow()
 
     init {
         viewModelScope.launch {
-            combine(period, repository.clipsFlow, revision) { selectedPeriod, _, _ -> selectedPeriod }
+            activeProject.distinctUntilChangedBy { it?.id }.collect { project ->
+                if (project != null || period.value is PeriodKind.Project) select(defaultPeriod(project))
+            }
+        }
+        viewModelScope.launch {
+            combine(period, repository.clipsFlow, revision, activeProject) { selectedPeriod, _, _, _ -> selectedPeriod }
                 .collectLatest { selectedPeriod ->
                     val clips = repository.listClips(selectedPeriod)
                     val ring = (selectedPeriod as? PeriodKind.Hours24)?.let {
@@ -70,6 +79,8 @@ class TimelineViewModel(
         val current = now()
         select(
             when (filter) {
+                TimelineFilter.PROJECT -> activeProject.value?.let { PeriodKind.Project(it.id, current.offset.totalSeconds) }
+                    ?: return
                 TimelineFilter.HOURS_24 -> hours24(current)
                 TimelineFilter.HOURS_48 -> PeriodKind.Hours48(
                     current.toInstant().toEpochMilli(), current.offset.totalSeconds,
@@ -77,6 +88,11 @@ class TimelineViewModel(
                 TimelineFilter.MONTH -> YearMonth.from(current).period(current.zone)
             },
         )
+    }
+
+    private fun defaultPeriod(project: ProjectRecord?): PeriodKind {
+        val current = now()
+        return project?.let { PeriodKind.Project(it.id, current.offset.totalSeconds) } ?: hours24(current)
     }
 
     fun moveMonth(months: Long) {
