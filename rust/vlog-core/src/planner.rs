@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeDelta, TimeZone, Timelike};
 
+use crate::db::{active_project, clips_between, read_settings};
 use crate::{
     ClipRecord, CoreError, HourBucket, PeriodKind, RenderPlan, RenderPlanRequest, RenderSegment,
     TimestampFormat, TimestampStyle, TwentyFourHourRing, VlogEngine, WidgetPeriod, WidgetSnapshot,
@@ -25,15 +26,28 @@ pub(crate) fn local_datetime(ms: i64, seconds: i32) -> Result<DateTime<FixedOffs
     Ok(utc.with_timezone(&offset))
 }
 
-fn date_start(date: Option<NaiveDate>, offset: FixedOffset) -> Result<i64, CoreError> {
+fn date_start(date: Option<NaiveDate>, timezone: &impl TimeZone) -> Result<i64, CoreError> {
     date.and_then(|date| date.and_hms_opt(0, 0, 0))
-        .and_then(|midnight| offset.from_local_datetime(&midnight).single())
-        .map(|date_time| date_time.with_timezone(&Utc).timestamp_millis())
+        .and_then(|midnight| {
+            // Choose the first valid instant if a clock change repeats or skips midnight.
+            (0..=DAY_MS / 1000).find_map(|seconds| {
+                let time = midnight.checked_add_signed(TimeDelta::seconds(seconds))?;
+                timezone.from_local_datetime(&time).earliest()
+            })
+        })
+        .map(|date_time| date_time.timestamp_millis())
         .ok_or_else(|| CoreError::InvalidArgument("calendar date is out of range".into()))
 }
 
-pub(crate) fn period_bounds(period: PeriodKind) -> Result<(i64, i64), CoreError> {
-    match period {
+fn month_bounds(year: i32, month: u32, timezone: &impl TimeZone) -> Result<(i64, i64), CoreError> {
+    let start_date = NaiveDate::from_ymd_opt(year, month, 1);
+    let start = date_start(start_date, timezone)?;
+    let next_month = start_date.and_then(|date| date.checked_add_months(chrono::Months::new(1)));
+    Ok((start, date_start(next_month, timezone)? - 1))
+}
+
+pub(crate) fn period_bounds(period: &PeriodKind) -> Result<(i64, i64), CoreError> {
+    match *period {
         PeriodKind::Hours24 {
             anchor_ms,
             utc_offset_seconds,
@@ -57,16 +71,7 @@ pub(crate) fn period_bounds(period: PeriodKind) -> Result<(i64, i64), CoreError>
             year,
             month,
             utc_offset_seconds,
-        } => {
-            let offset = fixed_offset(utc_offset_seconds)?;
-            let start = date_start(NaiveDate::from_ymd_opt(year, month, 1), offset)?;
-            let next_month = if month == 12 {
-                NaiveDate::from_ymd_opt(year + 1, 1, 1)
-            } else {
-                NaiveDate::from_ymd_opt(year, month + 1, 1)
-            };
-            Ok((start, date_start(next_month, offset)? - 1))
-        }
+        } => month_bounds(year, month, &fixed_offset(utc_offset_seconds)?),
         PeriodKind::CustomRange {
             start_ms,
             end_ms,
@@ -80,6 +85,9 @@ pub(crate) fn period_bounds(period: PeriodKind) -> Result<(i64, i64), CoreError>
             }
             Ok((start_ms, end_ms))
         }
+        PeriodKind::Project { .. } => Err(CoreError::InvalidArgument(
+            "project periods are selected by project ID".into(),
+        )),
     }
 }
 
@@ -90,8 +98,7 @@ impl VlogEngine {
     ///
     /// Returns an error for an invalid period, invalid clip metadata, or a database failure.
     pub fn build_render_plan(&self, request: &RenderPlanRequest) -> Result<RenderPlan, CoreError> {
-        let (start, end) = period_bounds(request.period)?;
-        let mut clips = self.clips_between(start, end, false)?;
+        let mut clips = self.clips_for_period(&request.period, request.project_id.as_deref())?;
         let excluded: HashSet<&str> = request
             .excluded_clip_ids
             .iter()
@@ -180,9 +187,9 @@ impl VlogEngine {
     ) -> Result<TwentyFourHourRing, CoreError> {
         let anchor = local_datetime(anchor_ms, utc_offset_sec)?;
         let date = anchor.date_naive();
-        let start = date_start(Some(date), *anchor.offset())?;
-        let end = date_start(date.succ_opt(), *anchor.offset())? - 1;
-        let clips = self.clips_between(start, end, false)?;
+        let start = date_start(Some(date), anchor.offset())?;
+        let end = date_start(date.succ_opt(), anchor.offset())? - 1;
+        let clips = clips_between(&self.db, start, end, None)?;
         let mut buckets: Vec<_> = (0..24)
             .map(|hour| HourBucket {
                 hour,
@@ -217,41 +224,27 @@ impl VlogEngine {
         now_ms: i64,
         utc_offset_sec: i32,
     ) -> Result<WidgetSnapshot, CoreError> {
-        let now = local_datetime(now_ms, utc_offset_sec)?;
-        let period_kind = self.get_settings()?.widget_period;
-        let (period, period_label) = match period_kind {
-            WidgetPeriod::Hours24 => (
-                PeriodKind::Hours24 {
-                    anchor_ms: now_ms,
-                    utc_offset_seconds: utc_offset_sec,
-                },
-                "Hoje · 24h".into(),
-            ),
-            WidgetPeriod::Hours48 => (
-                PeriodKind::Hours48 {
-                    anchor_ms: now_ms,
-                    utc_offset_seconds: utc_offset_sec,
-                },
-                "Últimas 48h".into(),
-            ),
-            WidgetPeriod::Month => (
-                PeriodKind::CalendarMonth {
-                    year: now.year(),
-                    month: now.month(),
-                    utc_offset_seconds: utc_offset_sec,
-                },
-                format!("Mês · {}", now.format("%m/%Y")),
-            ),
+        let tx = self.db.unchecked_transaction()?;
+        let settings = read_settings(&tx)?;
+        let project = active_project(&tx, &settings)?;
+        let (clips, period_label) = if let Some(project) = &project {
+            (
+                clips_between(&tx, i64::MIN, i64::MAX, Some(&project.id))?,
+                project.name.clone(),
+            )
+        } else {
+            let ((start, end), label) =
+                widget_period(settings.widget_period, now_ms, utc_offset_sec)?;
+            (clips_between(&tx, start, end, None)?, label)
         };
-        let (start, end) = period_bounds(period)?;
-        let clips = self.clips_between(start, end, false)?;
+        tx.commit()?;
         let last_clip = clips.last();
         let last_clip_time_label = last_clip
             .map(clip_datetime)
             .transpose()?
             .map(|time| time.format("%H:%M").to_string());
         Ok(WidgetSnapshot {
-            period_kind,
+            period_kind: settings.widget_period,
             period_label,
             clip_count: wire_count(clips.len()),
             total_duration_ms: clips
@@ -260,8 +253,44 @@ impl VlogEngine {
                 .fold(0, i64::saturating_add),
             last_clip_time_label,
             latest_thumbnail_path: last_clip.and_then(|clip| clip.thumbnail_path.clone()),
+            project_ends_at_ms: project.as_ref().map(|project| project.ends_at_ms),
+            active_project_id: project.map(|project| project.id),
         })
     }
+}
+
+fn widget_period(
+    period_kind: WidgetPeriod,
+    now_ms: i64,
+    utc_offset_sec: i32,
+) -> Result<((i64, i64), String), CoreError> {
+    let now = local_datetime(now_ms, utc_offset_sec)?;
+    Ok(match period_kind {
+        WidgetPeriod::Hours24 => (
+            period_bounds(&PeriodKind::Hours24 {
+                anchor_ms: now_ms,
+                utc_offset_seconds: utc_offset_sec,
+            })?,
+            "Últimas 24h".into(),
+        ),
+        WidgetPeriod::Hours48 => (
+            period_bounds(&PeriodKind::Hours48 {
+                anchor_ms: now_ms,
+                utc_offset_seconds: utc_offset_sec,
+            })?,
+            "Últimas 48h".into(),
+        ),
+        WidgetPeriod::Month => {
+            // The widget caller supplies the device's current UTC offset. Apply its local
+            // timezone rules when they agree; otherwise use the supplied fixed offset.
+            let bounds = if Local.offset_from_utc_datetime(&now.naive_utc()) == *now.offset() {
+                month_bounds(now.year(), now.month(), &Local)?
+            } else {
+                month_bounds(now.year(), now.month(), now.offset())?
+            };
+            (bounds, format!("Mês · {}", now.format("%m/%Y")))
+        }
+    })
 }
 
 fn wire_count(count: usize) -> i32 {

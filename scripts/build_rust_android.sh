@@ -17,6 +17,12 @@ build_target() {
 }
 
 build_target aarch64-linux-android arm64-v8a
-if [[ ${1:-} == --with-x86_64 ]]; then
-    build_target x86_64-linux-android x86_64
-fi
+build_target x86_64-linux-android x86_64
+
+for abi in arm64-v8a x86_64; do
+    library="app/src/main/jniLibs/${abi}/libvlog_core.so"
+    if [[ ! -s "$library" ]]; then
+        printf 'Missing or empty Android native library: %s\n' "$library" >&2
+        exit 1
+    fi
+done

@@ -88,6 +88,8 @@ fn respond<T: Serialize>(
 macro_rules! jni_entry {
     ($name:ident($($arg:ident: $type:ty),*) |$env:ident| $body:expr) => {
         #[allow(unsafe_code, reason = "JNI resolves the unique exported symbol by name")]
+        // SAFETY: Each export has a unique class-qualified JNI symbol. Its extern "system"
+        // calling convention, JNI arguments, and jstring return match the native declaration.
         #[unsafe(no_mangle)]
         pub extern "system" fn $name(env: JNIEnv<'_>, _: JObject<'_>, $($arg: $type),*) -> jstring {
             respond(env, |$env| $body)
@@ -214,6 +216,36 @@ jni_entry! {
 jni_entry! {
     Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeGetSyncSummary() |_env| {
         with_engine(|engine| engine.get_sync_summary())
+    }
+}
+
+jni_entry! {
+    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeCreateProject(
+        payload: JString<'_>
+    ) |env| {
+        with_engine(|engine| engine.create_project(&read_json(env, &payload)?))
+    }
+}
+
+jni_entry! {
+    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeListProjects() |_env| {
+        with_engine(|engine| engine.list_projects())
+    }
+}
+
+jni_entry! {
+    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeSetActiveProject(
+        project_id: JString<'_>
+    ) |env| {
+        with_engine(|engine| engine.set_active_project(&read_string(env, &project_id)?))
+    }
+}
+
+jni_entry! {
+    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeDeleteProject(
+        project_id: JString<'_>
+    ) |env| {
+        with_engine(|engine| engine.delete_project(&read_string(env, &project_id)?))
     }
 }
 
