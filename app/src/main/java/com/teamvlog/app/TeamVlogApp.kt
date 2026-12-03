@@ -11,6 +11,7 @@ import com.teamvlog.app.data.repository.VlogRepositoryImpl
 import com.teamvlog.app.media.LandscapeNormalizer
 import com.teamvlog.app.media.VlogCompiler
 import com.teamvlog.app.widget.VlogWidgetUpdater
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,6 +39,14 @@ class TeamVlogApp : Application() {
             override val repository: VlogRepositoryApi = repositoryImpl
             override val cameraController: CameraControllerApi = cameraControllerImpl
             override val mediaPipeline: MediaPipelineApi = mediaPipelineImpl
+        }
+
+        VlogWidgetUpdater.snapshotProvider = {
+            val now = ZonedDateTime.now()
+            repositoryImpl.getWidgetSnapshot(
+                now.toInstant().toEpochMilli(),
+                now.offset.totalSeconds,
+            ).getOrNull()
         }
 
         appScope.launch {

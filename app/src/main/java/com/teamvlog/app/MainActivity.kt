@@ -7,17 +7,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.teamvlog.app.core.contract.TeamVlogActions
 import com.teamvlog.app.ui.navigation.TeamVlogNavHost
-import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
-    private var openQuickRecord by mutableStateOf(false)
     private var quickRecordNonce by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,16 +26,9 @@ class MainActivity : ComponentActivity() {
 
         val deps = (application as TeamVlogApp).dependencies
         setContent {
-            LaunchedEffect(quickRecordNonce) {
-                if (quickRecordNonce > 0) {
-                    openQuickRecord = true
-                    delay(150)
-                    openQuickRecord = false
-                }
-            }
             TeamVlogNavHost(
                 dependencies = deps,
-                openQuickRecord = openQuickRecord,
+                quickRecordNonce = quickRecordNonce,
             )
         }
     }
@@ -53,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == TeamVlogActions.ACTION_QUICK_RECORD) {
             quickRecordNonce += 1
+            intent.action = null
         }
     }
 }
