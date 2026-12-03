@@ -23,6 +23,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,7 @@ fun ExportScreen(
     modifier: Modifier = Modifier,
 ) {
     val progress by viewModel.progress.collectAsStateWithLifecycle()
+    val cancelling by viewModel.cancelling.collectAsStateWithLifecycle()
     val exports by viewModel.exports.collectAsStateWithLifecycle()
     val finished = (progress as? CompileProgress.Completed)?.exportRecord
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -86,6 +88,16 @@ fun ExportScreen(
                     )
                 }
                 else -> Unit
+            }
+
+            if (progress == CompileProgress.Preparing || progress is CompileProgress.Running) {
+                item {
+                    TextButton(
+                        onClick = viewModel::cancel,
+                        enabled = !cancelling,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (cancelling) "Cancelando..." else "Cancelar") }
+                }
             }
 
             if (active != null) {

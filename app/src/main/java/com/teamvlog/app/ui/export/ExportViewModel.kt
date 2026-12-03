@@ -10,6 +10,7 @@ import com.teamvlog.app.core.contract.RenderPlan
 import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.ui.common.exportRange
 import com.teamvlog.app.ui.common.title
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +25,8 @@ class ExportViewModel(
     val progress = _progress.asStateFlow()
     private val _exports = MutableStateFlow<List<ExportRecord>>(emptyList())
     val exports = _exports.asStateFlow()
+    private val _cancelling = MutableStateFlow(false)
+    val cancelling = _cancelling.asStateFlow()
     private var compilation: Job? = null
 
     init {
@@ -34,12 +37,22 @@ class ExportViewModel(
         }
     }
 
-    fun start(plan: RenderPlan, period: PeriodKind) {
-        if (compilation?.isActive == true || plan.segments.isEmpty()) return
+    fun start(
+        plan: RenderPlan,
+        period: PeriodKind,
+        projectId: String? = (period as? PeriodKind.Project)?.projectId,
+        projectName: String? = null,
+    ) {
+        if (compilation?.isActive == true || _cancelling.value || plan.segments.isEmpty()) return
+        val project = projectId?.let { id ->
+            repository.activeProjectFlow.value?.takeIf { it.id == id }
+                ?: repository.projectsFlow.value.firstOrNull { it.id == id }
+        }
+        val name = projectName ?: project?.name
+        val range = project?.let { it.startsAtMs..it.endsAtMs } ?: period.exportRange()
         _progress.value = CompileProgress.Preparing
-        val range = period.exportRange()
         compilation = viewModelScope.launch {
-            mediaPipeline.compileVlog(plan, period.title(), range.first, range.last)
+            mediaPipeline.compileVlog(plan, name ?: period.title(), range.first, range.last, projectId, name)
                 .catch { emit(CompileProgress.Failed("Não foi possível exportar o vídeo.")) }
                 .collect {
                     _progress.value = it
@@ -49,6 +62,29 @@ class ExportViewModel(
                 }
             if (_progress.value is CompileProgress.Preparing || _progress.value is CompileProgress.Running) {
                 _progress.value = CompileProgress.Failed("A exportação foi interrompida.")
+            }
+        }
+    }
+
+    fun cancel() {
+        val job = compilation ?: return
+        if (_cancelling.value ||
+            (_progress.value != CompileProgress.Preparing && _progress.value !is CompileProgress.Running)
+        ) return
+
+        _cancelling.value = true
+        job.cancel()
+        viewModelScope.launch {
+            try {
+                mediaPipeline.cancelCompilation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Cancelling the flow still stops the collector and releases the compilation job.
+            } finally {
+                job.join()
+                _progress.value = null
+                _cancelling.value = false
             }
         }
     }

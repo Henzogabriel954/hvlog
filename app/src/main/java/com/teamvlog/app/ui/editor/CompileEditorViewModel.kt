@@ -29,6 +29,8 @@ class CompileEditorViewModel(
     private val repository: VlogRepositoryApi,
     period: PeriodKind,
 ) : ViewModel() {
+    val projects = repository.projectsFlow
+    val activeProject = repository.activeProjectFlow
     private val request = MutableStateFlow(repository.settingsFlow.value.toRequest(period))
     private val _state = MutableStateFlow(CompileEditorState(request.value))
     val state = _state.asStateFlow()
@@ -118,6 +120,7 @@ class CompileEditorViewModel(
 
     private fun AppSettings.toRequest(period: PeriodKind) = RenderPlanRequest(
         period = period,
+        projectId = (period as? PeriodKind.Project)?.projectId,
         showTimestamp = showTimestampByDefault && timestampStyle != TimestampStyle.HIDDEN,
         timestampStyle = if (showTimestampByDefault) timestampStyle else TimestampStyle.HIDDEN,
         timestampFormat = timestampFormat,

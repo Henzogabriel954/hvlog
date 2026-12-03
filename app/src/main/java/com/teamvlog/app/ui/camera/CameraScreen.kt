@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,8 +80,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -90,6 +95,8 @@ import com.teamvlog.app.ui.common.ClipThumbnail
 import com.teamvlog.app.ui.common.ClockFormat
 import com.teamvlog.app.ui.common.StudioPill
 import com.teamvlog.app.ui.common.clipCountLabel
+import com.teamvlog.app.ui.projects.ProjectCompleteLabel
+import com.teamvlog.app.ui.projects.remainingHours
 import com.teamvlog.app.ui.theme.CameraDigits
 import com.teamvlog.app.ui.theme.ShutterRed
 import com.teamvlog.app.ui.theme.StudioBorder
@@ -99,7 +106,6 @@ import com.teamvlog.app.ui.theme.TimestampAmber
 import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
 
-private val CapturePermissions = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
 private val ViewfinderShape = RoundedCornerShape(20.dp)
 
 @Composable
@@ -107,27 +113,44 @@ fun CameraScreen(
     viewModel: CameraViewModel,
     onTimeline: () -> Unit,
     onSettings: () -> Unit,
+    onProjects: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val owner = LocalLifecycleOwner.current
-    fun hasPermissions() = CapturePermissions.all {
-        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    fun hasPermission(permission: String) =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    fun openPermissionSettings() {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+        )
     }
 
-    var permissionGranted by remember { mutableStateOf(hasPermissions()) }
+    var permissionGranted by remember { mutableStateOf(hasPermission(Manifest.permission.CAMERA)) }
+    var micGranted by remember { mutableStateOf(hasPermission(Manifest.permission.RECORD_AUDIO)) }
     var requestedPermission by rememberSaveable { mutableStateOf(false) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        permissionGranted = hasPermissions()
+    var requestedMic by rememberSaveable { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permissionGranted = granted
+    }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micGranted = granted
+        requestedMic = !granted
     }
     DisposableEffect(owner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) permissionGranted = hasPermissions()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionGranted = hasPermission(Manifest.permission.CAMERA)
+                micGranted = hasPermission(Manifest.permission.RECORD_AUDIO)
+                if (micGranted) requestedMic = false
+            }
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
 
+    val project by viewModel.activeProject.collectAsStateWithLifecycle()
     val controls by viewModel.controls.collectAsStateWithLifecycle()
     val capture by viewModel.capture.collectAsStateWithLifecycle()
     val saving by viewModel.saving.collectAsStateWithLifecycle()
@@ -182,8 +205,13 @@ fun CameraScreen(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             CameraHeader(
-                todayCount = todayCount,
-                clock = clock,
+                projectLabel = project?.let { "${it.name} · ${clipCountLabel(clips.size)}" }
+                    ?: "Hoje · ${clipCountLabel(todayCount)}",
+                projectStatus = project?.let {
+                    it.remainingHours(now.toInstant().toEpochMilli())?.let { hours -> "Restam ${hours}h" }
+                        ?: ProjectCompleteLabel
+                },
+                onProjects = onProjects,
                 enabled = !busy,
                 onTimeline = onTimeline,
                 onSettings = onSettings,
@@ -195,25 +223,18 @@ fun CameraScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Icon(Icons.Outlined.Videocam, null, Modifier.size(38.dp), tint = TimestampAmber)
-                    Text("Ative a câmera e o microfone", style = MaterialTheme.typography.titleLarge)
+                    Text("Ative a câmera", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "O TeamVlog usa essas permissões para gravar seus clipes com som.",
+                        "Permita o acesso à câmera para enquadrar e gravar seus clipes.",
                         color = StudioMuted,
                         textAlign = TextAlign.Center,
                     )
                     Button(onClick = {
                         requestedPermission = true
-                        launcher.launch(CapturePermissions)
+                        launcher.launch(Manifest.permission.CAMERA)
                     }) { Text("Permitir gravação") }
                     if (requestedPermission) {
-                        TextButton(onClick = {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null),
-                                ),
-                            )
-                        }) { Text("Abrir ajustes do aparelho") }
+                        TextButton(onClick = ::openPermissionSettings) { Text("Abrir ajustes do aparelho") }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -229,6 +250,21 @@ fun CameraScreen(
                             viewModel.controller.focusAt(preview.meteringPointFactory, position.x, position.y)
                         },
                     )
+                    if (!micGranted) {
+                        TextButton(
+                            onClick = {
+                                if (requestedMic && activity != null &&
+                                    !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+                                ) {
+                                    openPermissionSettings()
+                                } else {
+                                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.textButtonColors(containerColor = StudioPanel, contentColor = StudioMuted),
+                        ) { Text("Sem áudio · Ativar mic") }
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -318,8 +354,9 @@ fun CameraScreen(
 
 @Composable
 private fun CameraHeader(
-    todayCount: Int,
-    clock: String,
+    projectLabel: String,
+    projectStatus: String?,
+    onProjects: () -> Unit,
     enabled: Boolean,
     onTimeline: () -> Unit,
     onSettings: () -> Unit,
@@ -329,14 +366,24 @@ private fun CameraHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        StudioPill("Hoje · ${clipCountLabel(todayCount)}")
-        Text(
-            clock,
-            Modifier.weight(1f),
-            style = CameraDigits,
-            color = StudioMuted,
-            textAlign = TextAlign.Center,
-        )
+        TextButton(
+            onClick = onProjects,
+            enabled = enabled,
+            modifier = Modifier.weight(1f),
+            colors = ButtonDefaults.textButtonColors(containerColor = StudioPanel, contentColor = MaterialTheme.colorScheme.onSurface),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(projectLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                projectStatus?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TimestampAmber,
+                    )
+                }
+            }
+        }
         OutlinedButton(onClick = onTimeline, enabled = enabled) {
             Text("Montar")
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp))

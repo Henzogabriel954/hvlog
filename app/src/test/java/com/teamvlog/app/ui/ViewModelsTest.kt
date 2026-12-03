@@ -16,6 +16,7 @@ import com.teamvlog.app.core.contract.HourBucket
 import com.teamvlog.app.core.contract.MediaPipelineApi
 import com.teamvlog.app.core.contract.NormalizedCropRect
 import com.teamvlog.app.core.contract.PeriodKind
+import com.teamvlog.app.core.contract.ProjectRecord
 import com.teamvlog.app.core.contract.RecordExportRequest
 import com.teamvlog.app.core.contract.RecordedClipRaw
 import com.teamvlog.app.core.contract.RenderPlan
@@ -34,6 +35,10 @@ import com.teamvlog.app.ui.camera.CameraViewModel
 import com.teamvlog.app.ui.common.exportRange
 import com.teamvlog.app.ui.editor.CompileEditorViewModel
 import com.teamvlog.app.ui.export.ExportViewModel
+import com.teamvlog.app.ui.onboarding.withProfile
+import com.teamvlog.app.ui.projects.ProjectDuration
+import com.teamvlog.app.ui.projects.ProjectDurationUnit
+import com.teamvlog.app.ui.projects.durationHours
 import com.teamvlog.app.ui.timeline.TimelineFilter
 import com.teamvlog.app.ui.timeline.TimelineViewModel
 import java.io.File
@@ -103,6 +108,58 @@ class ViewModelsTest {
         runCurrent()
         assertTrue(model.recentClips.value.isEmpty())
         assertEquals(archived, model.latestClip.value)
+    }
+
+    @Test
+    fun cameraCountsOnlyActiveProjectAndRegistersClipWithRecordingProject() = runTest(dispatcher) {
+        val project = project("sp", "48 horas em SP")
+        val other = project("centro", "Obra Centro")
+        repository.activeProjectFlow.value = project
+        repository.clipsFlow.value = listOf(
+            clip("from-project", NowMs - 90_000_000L).copy(projectId = project.id),
+            clip("from-other", NowMs - 1_000L).copy(projectId = other.id),
+            clip("unassigned", NowMs - 2_000L),
+        )
+        val model = track(CameraViewModel(repository, dependencies.cameraController) { Now })
+        runCurrent()
+        assertEquals(listOf("from-project"), model.recentClips.value.map { it.id })
+
+        model.captureClip()
+        repository.activeProjectFlow.value = other
+        runCurrent()
+        val saved = repository.clipsFlow.value.single { it.id == "captured" }
+        assertEquals(project.id, saved.projectId)
+        assertEquals(project.name, saved.projectTag)
+        assertEquals(listOf("from-other"), model.recentClips.value.map { it.id })
+    }
+
+    @Test
+    fun timelineDefaultsToProjectAndLoadsSelectedProjectPeriod() = runTest(dispatcher) {
+        val project = project("sp", "48 horas em SP")
+        val other = project("centro", "Obra Centro")
+        repository.activeProjectFlow.value = project
+        repository.clipsFlow.value = listOf(
+            clip("from-project", NowMs - 90_000_000L).copy(projectId = project.id),
+            clip("from-other", NowMs - 1_000L).copy(projectId = other.id),
+        )
+        val model = track(TimelineViewModel(repository) { Now })
+        runCurrent()
+        assertEquals(PeriodKind.Project(project.id, -10_800), model.state.value.period)
+        assertEquals(listOf("from-project"), model.state.value.clips.map { it.id })
+        assertTrue(repository.ringRequests.isEmpty())
+
+        model.selectFilter(TimelineFilter.HOURS_24)
+        runCurrent()
+        assertEquals(PeriodKind.Hours24(NowMs, -10_800), model.state.value.period)
+        model.selectFilter(TimelineFilter.PROJECT)
+        runCurrent()
+        assertEquals(PeriodKind.Project(project.id, -10_800), repository.periodRequests.last())
+        assertNull(model.state.value.ring)
+
+        repository.activeProjectFlow.value = other
+        runCurrent()
+        assertEquals(PeriodKind.Project(other.id, -10_800), repository.periodRequests.last())
+        assertEquals(listOf("from-other"), model.state.value.clips.map { it.id })
     }
 
     @Test
@@ -207,11 +264,109 @@ class ViewModelsTest {
         assertEquals(1, dependencies.mediaPipeline.requests)
     }
 
+    @Test
+    fun editorAndExportUseProjectIdentityAndDeadline() = runTest(dispatcher) {
+        val project = project("sp", "48 horas em SP")
+        repository.activeProjectFlow.value = project
+        repository.clipsFlow.value = listOf(clip("a", NowMs - 1_000L).copy(projectId = project.id))
+        val period = PeriodKind.Project(project.id, -10_800)
+        val editor = track(CompileEditorViewModel(repository, period))
+        runCurrent()
+        assertEquals(project.id, repository.planRequests.last().projectId)
+
+        val exporter = track(ExportViewModel(repository, dependencies.mediaPipeline))
+        exporter.start(requireNotNull(editor.state.value.plan), period)
+        runCurrent()
+        assertEquals(project.id, dependencies.mediaPipeline.lastProjectId)
+        assertEquals(project.name, dependencies.mediaPipeline.lastProjectName)
+        assertEquals(project.name, dependencies.mediaPipeline.lastPeriod)
+        assertEquals(project.startsAtMs..project.endsAtMs, dependencies.mediaPipeline.lastRange)
+    }
+
+    @Test
+    fun exportCanCancelDuringPreparationAndRunningAndRestart() = runTest(dispatcher) {
+        val period = PeriodKind.Hours24(NowMs, -10_800)
+        repository.clipsFlow.value = listOf(clip("a", NowMs - 1_000L))
+        val plan = repository.buildRenderPlan(RenderPlanRequest(period)).getOrThrow()
+        val pipeline = dependencies.mediaPipeline
+        val model = track(ExportViewModel(repository, pipeline))
+
+        model.start(plan, period)
+        model.cancel()
+        runCurrent()
+        assertEquals(1, pipeline.cancellations)
+        assertEquals(0, pipeline.requests)
+        assertNull(model.progress.value)
+        assertFalse(model.cancelling.value)
+
+        model.start(plan, period)
+        runCurrent()
+        assertEquals(CompileProgress.Running(75), model.progress.value)
+        model.cancel()
+        model.start(plan, period)
+        runCurrent()
+        assertEquals(2, pipeline.cancellations)
+        assertEquals(1, pipeline.requests)
+        assertNull(model.progress.value)
+        assertFalse(model.cancelling.value)
+
+        model.start(plan, period)
+        runCurrent()
+        assertEquals(2, pipeline.requests)
+        assertEquals(CompileProgress.Running(75), model.progress.value)
+    }
+
+    @Test
+    fun profileTrimsBothNamesAndRejectsMissingNames() {
+        val initial = AppSettings(defaultDurationSeconds = 4, activeProjectId = "sp")
+        val updated = requireNotNull(initial.withProfile("  Ana  ", "  da Silva  "))
+        assertEquals("Ana", updated.collaboratorFirstName)
+        assertEquals("da Silva", updated.collaboratorLastName)
+        assertEquals("Ana da Silva", updated.collaboratorName)
+        assertTrue(updated.profileCompleted)
+        assertEquals(4, updated.defaultDurationSeconds)
+        assertEquals("sp", updated.activeProjectId)
+        assertNull(initial.withProfile(" ", "da Silva"))
+        assertNull(initial.withProfile("Ana", "\t"))
+    }
+
+    @Test
+    fun projectDurationPresetsAndCustomValuesConvertToHours() {
+        val hours = ProjectDurationUnit.HOURS
+        val days = ProjectDurationUnit.DAYS
+        assertEquals(24, ProjectDuration.HOURS_24.durationHours("", hours))
+        assertEquals(48, ProjectDuration.HOURS_48.durationHours("", hours))
+        assertEquals(168, ProjectDuration.WEEK.durationHours("", hours))
+        assertEquals(720, ProjectDuration.MONTH.durationHours("", hours))
+        val custom = ProjectDuration.CUSTOM
+        assertEquals(1, custom.durationHours(" 1 ", hours))
+        assertEquals(36, custom.durationHours("36", hours))
+        assertEquals(72, custom.durationHours("3", days))
+        assertEquals(8760, custom.durationHours("8760", hours))
+        assertEquals(8760, custom.durationHours("365", days))
+        assertNull(custom.durationHours("366", days))
+        assertNull(custom.durationHours("8761", hours))
+        assertNull(custom.durationHours("2147483647", days))
+        assertNull(custom.durationHours("0", hours))
+        assertNull(custom.durationHours("-2", hours))
+        assertNull(custom.durationHours("1.5", days))
+        assertNull(custom.durationHours("", hours))
+    }
+
     private fun <T : ViewModel> track(model: T): T = model.also(models::add)
 }
 
 private val Now = ZonedDateTime.parse("2026-12-02T14:26:00-03:00")
 private val NowMs = Now.toInstant().toEpochMilli()
+
+private fun project(id: String, name: String) = ProjectRecord(
+    id = id,
+    name = name,
+    durationHours = 48,
+    startsAtMs = NowMs - 96_400_000L,
+    endsAtMs = NowMs + 76_400_000L,
+    utcOffsetSeconds = -10_800,
+)
 
 private fun clip(id: String, recordedAtMs: Long, durationMs: Long = 3_000L) = ClipRecord(
     id = id,
@@ -238,6 +393,7 @@ private class FakeDependencies : TeamVlogDependencies {
 }
 
 private class FakeRepository : VlogRepositoryApi {
+    override val activeProjectFlow = MutableStateFlow<ProjectRecord?>(null)
     override val clipsFlow = MutableStateFlow<List<ClipRecord>>(emptyList())
     override val settingsFlow = MutableStateFlow(AppSettings())
     override val exportsFlow = MutableStateFlow<List<ExportRecord>>(emptyList())
@@ -258,14 +414,31 @@ private class FakeRepository : VlogRepositoryApi {
         sourceRotationDeg: Int,
         targetResolution: ResolutionPreset,
         projectTag: String?,
+    ): Result<ClipRecord> = registerAndNormalizeClip(
+        rawFile, recordedAtMs, utcOffsetSeconds, durationMs, sourceWidth, sourceHeight,
+        sourceRotationDeg, targetResolution, projectTag, null,
+    )
+
+    override suspend fun registerAndNormalizeClip(
+        rawFile: File,
+        recordedAtMs: Long,
+        utcOffsetSeconds: Int,
+        durationMs: Long,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        sourceRotationDeg: Int,
+        targetResolution: ResolutionPreset,
+        projectTag: String?,
+        projectId: String?,
     ): Result<ClipRecord> {
-        val record = clip("captured", recordedAtMs, durationMs)
+        val record = clip("captured", recordedAtMs, durationMs).copy(projectId = projectId, projectTag = projectTag)
         clipsFlow.value += record
         return Result.success(record)
     }
 
     override suspend fun listClips(period: PeriodKind, includeDeleted: Boolean): Result<List<ClipRecord>> {
         periodRequests += period
+        if (period is PeriodKind.Project) return Result.success(clipsFlow.value.filter { it.projectId == period.projectId })
         val range = period.exportRange()
         return Result.success(clipsFlow.value.filter { it.recordedAtMs in range })
     }
@@ -361,6 +534,9 @@ private class FakeMediaPipeline : MediaPipelineApi {
     var lastPeriod: String? = null
     var lastRange: LongRange? = null
     var requests = 0
+    var cancellations = 0
+    var lastProjectId: String? = null
+    var lastProjectName: String? = null
     private val events = MutableStateFlow<CompileProgress>(CompileProgress.Running(75))
 
     override fun compileVlog(
@@ -368,12 +544,25 @@ private class FakeMediaPipeline : MediaPipelineApi {
         periodLabel: String,
         rangeStartMs: Long,
         rangeEndMs: Long,
+    ): Flow<CompileProgress> = compileVlog(plan, periodLabel, rangeStartMs, rangeEndMs, null, null)
+
+    override fun compileVlog(
+        plan: RenderPlan,
+        periodLabel: String,
+        rangeStartMs: Long,
+        rangeEndMs: Long,
+        projectId: String?,
+        projectName: String?,
     ): Flow<CompileProgress> {
+        lastProjectId = projectId
+        lastProjectName = projectName
         requests++
         lastPeriod = periodLabel
         lastRange = rangeStartMs..rangeEndMs
         return events
     }
 
-    override suspend fun cancelCompilation() = Unit
+    override suspend fun cancelCompilation() {
+        cancellations++
+    }
 }
