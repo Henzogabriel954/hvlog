@@ -25,6 +25,10 @@ object VlogCoreBridge {
     external fun nativeListClips(filterJson: String): String
     external fun nativeUpdateClipTrim(payloadJson: String): String
     external fun nativeDeleteClip(clipId: String): String
+    external fun nativeCreateProject(payloadJson: String): String
+    external fun nativeListProjects(): String
+    external fun nativeSetActiveProject(projectId: String): String
+    external fun nativeDeleteProject(projectId: String): String
     external fun nativeGet24HourRing(anchorMs: Long, utcOffsetSec: Int): String
     external fun nativeGetWidgetSnapshot(nowMs: Long, utcOffsetSec: Int): String
     external fun nativeBuildRenderPlan(requestJson: String): String

@@ -2,12 +2,14 @@ package com.teamvlog.app.data
 
 import com.teamvlog.app.core.contract.AppSettings
 import com.teamvlog.app.core.contract.ClipRecord
+import com.teamvlog.app.core.contract.CreateProjectRequest
 import com.teamvlog.app.core.contract.ExportRecord
 import com.teamvlog.app.core.contract.HourBucket
 import com.teamvlog.app.core.contract.ListClipsFilter
 import com.teamvlog.app.core.contract.MarkNormalizedRequest
 import com.teamvlog.app.core.contract.NormalizedCropRect
 import com.teamvlog.app.core.contract.PeriodKind
+import com.teamvlog.app.core.contract.ProjectRecord
 import com.teamvlog.app.core.contract.RecordExportRequest
 import com.teamvlog.app.core.contract.RegisterClipRequest
 import com.teamvlog.app.core.contract.RenderPlan
@@ -40,6 +42,7 @@ class JniResponseParserTest {
             "hours48" to PeriodKind.Hours48(NOW, OFFSET),
             "calendarMonth" to PeriodKind.CalendarMonth(2026, 12, OFFSET),
             "customRange" to PeriodKind.CustomRange(NOW - 3000, NOW, OFFSET),
+            "project" to PeriodKind.Project("project-1", OFFSET),
         )
         for ((name, period) in variants) {
             val json = roundTrip<PeriodKind>(period)
@@ -49,6 +52,10 @@ class JniResponseParserTest {
             roundTrip(ListClipsFilter(period, includeDeleted = true))
             roundTrip(RenderPlanRequest(period))
         }
+        val projectPeriod = JniResponseParser.parse<PeriodKind>(
+            """{"ok":true,"data":{"type":"project","projectId":"project-1","utcOffsetSeconds":-10800}}""",
+        )
+        assertEquals(PeriodKind.Project("project-1", OFFSET), projectPeriod)
     }
 
     @Test
@@ -67,11 +74,12 @@ class JniResponseParserTest {
             filePath = "/clips/clip-1.mp4", thumbnailPath = "/clips/thumb_clip-1.jpg",
             recordedAtMs = NOW, utcOffsetSeconds = OFFSET, durationMs = 3000, trimStartMs = 150,
             trimEndMs = 2200, width = 1920, height = 1080, isLandscapeNormalized = true,
-            projectTag = "trip", syncStatus = SyncStatus.LOCAL_ONLY, createdAtMs = NOW, updatedAtMs = NOW,
+            projectId = "project-1", projectTag = "trip", syncStatus = SyncStatus.LOCAL_ONLY,
+            createdAtMs = NOW, updatedAtMs = NOW,
         )
         roundTrip(clip)
         roundTrip(listOf(clip, clip.copy(id = "clip-2", thumbnailPath = null, projectTag = null)))
-        roundTrip(RegisterClipRequest("/cache/raw.mp4", NOW, OFFSET, 3000, 1920, 1080, 90))
+        roundTrip(RegisterClipRequest("/cache/raw.mp4", NOW, OFFSET, 3000, 1920, 1080, 90, clip.projectId))
         roundTrip(MarkNormalizedRequest(clip.id, clip.filePath, clip.thumbnailPath, 2940, 1920, 1080))
         roundTrip(UpdateClipTrimRequest(clip.id, 150, 2200))
     }
@@ -114,17 +122,74 @@ class JniResponseParserTest {
         assertTrue(encodedDefaults.contains("\"defaultDurationSeconds\":3"))
         assertTrue(encodedDefaults.contains("\"timestampStyle\":\"center_clean\""))
         roundTrip(defaults.copy(defaultDurationSeconds = 5, muteAudioByDefault = true, widgetPeriod = WidgetPeriod.MONTH))
+        roundTrip(defaults.copy(
+            collaboratorFirstName = "Henzo", collaboratorLastName = "Gabriel",
+            profileCompleted = true, activeProjectId = "project-1",
+        ))
         roundTrip(SyncSummary(localOnlyCount = 1, lastSyncAtMs = null))
 
         val request = RecordExportRequest(
             "Últimas 24h", NOW - 86_400_000, NOW, 1, 3000,
-            "/Movies/TeamVlog/TeamVlog.mp4", "content://media/external/video/media/1",
+            "/Movies/TeamVlog/TeamVlog.mp4", "content://media/external/video/media/1", projectId = "project-1",
         )
         roundTrip(request)
         roundTrip(ExportRecord(
             "export-1", request.periodLabel, request.rangeStartMs, request.rangeEndMs, request.clipCount,
-            request.totalDurationMs, request.outputPath, request.mediaStoreUri, NOW + 3000,
+            request.totalDurationMs, request.outputPath, request.mediaStoreUri,
+            projectId = request.projectId, createdAtMs = NOW + 3000,
         ))
+    }
+
+    @Test
+    fun projectRecordsRequestsAndWidgetFieldsMatchV2WireNames() {
+        val request = CreateProjectRequest("48 horas em SP", 48, NOW, OFFSET)
+        val payload = JniResponseParser.json.decodeFromString<JsonObject>(roundTrip(request))
+        assertEquals(setOf("name", "durationHours", "startsAtMs", "utcOffsetSeconds"), payload.keys)
+        val project = JniResponseParser.parse<ProjectRecord>(
+            """{"ok":true,"data":{
+                "id":"project-1","name":"48 horas em SP","durationHours":48,"startsAtMs":$NOW,
+                "endsAtMs":1796397353000,"utcOffsetSeconds":$OFFSET,"clipCount":6,"totalDurationMs":18000,
+                "latestThumbnailPath":"/clips/thumb.jpg","isActive":true,"createdAtMs":$NOW,"updatedAtMs":$NOW
+            }}""",
+        )
+        assertEquals(
+            ProjectRecord("project-1", request.name, 48, NOW, 1796397353000L, OFFSET,
+                6, 18000, "/clips/thumb.jpg", true, NOW, NOW),
+            project,
+        )
+        roundTrip(listOf(project))
+        val widget = JniResponseParser.parse<WidgetSnapshot>(
+            """{"ok":true,"data":{
+                "periodKind":"hours48","periodLabel":"48 horas em SP","clipCount":6,"totalDurationMs":18000,
+                "activeProjectId":"project-1","projectEndsAtMs":1796397353000
+            }}""",
+        )
+        assertEquals(project.id, widget.activeProjectId)
+        assertEquals(project.endsAtMs, widget.projectEndsAtMs)
+        roundTrip(widget)
+    }
+
+    @Test
+    fun v1SettingsDecodeWithOnboardingAndProjectDefaults() {
+        val settings = JniResponseParser.parse<AppSettings>(
+            """{"ok":true,"data":{
+                "collaboratorId":"device","collaboratorName":"Henzo","defaultDurationSeconds":5,
+                "resolution":"hd_720p","timestampFormat":"hm_dot","timestampStyle":"pill_badge",
+                "showTimestampByDefault":false,"showCollaboratorTagByDefault":true,
+                "muteAudioByDefault":true,"widgetPeriod":"month","cloudSyncEnabled":true
+            }}""",
+        )
+        assertEquals(
+            AppSettings(
+                collaboratorId = "device", collaboratorName = "Henzo", collaboratorFirstName = "",
+                collaboratorLastName = "", profileCompleted = false, activeProjectId = null,
+                defaultDurationSeconds = 5, resolution = ResolutionPreset.HD_720P,
+                timestampFormat = TimestampFormat.HM_DOT, timestampStyle = TimestampStyle.PILL_BADGE,
+                showTimestampByDefault = false, showCollaboratorTagByDefault = true, muteAudioByDefault = true,
+                widgetPeriod = WidgetPeriod.MONTH, cloudSyncEnabled = true,
+            ),
+            settings,
+        )
     }
 
     @Test

@@ -8,9 +8,11 @@ import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import com.teamvlog.app.core.contract.ResolutionPreset
@@ -47,11 +49,9 @@ class LandscapeNormalizer(context: Context) : LandscapeNormalizerApi {
         val (width, height) = targetResolution.let { it.width to it.height }
 
         try {
-            val presentation = Presentation.createForWidthAndHeight(
-                width, height, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
-            )
+            val effects = source.readVideoMetadata().orientationEffects(width, height)
             val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source)))
-                .setEffects(Effects(emptyList(), listOf(presentation)))
+                .setEffects(Effects(emptyList(), effects))
                 .build()
             exportWithTransformer(context, outputVideo) { path -> start(item, path) }
 
@@ -90,6 +90,23 @@ class LandscapeNormalizer(context: Context) : LandscapeNormalizerApi {
         } finally {
             frame.recycle()
         }
+    }
+}
+
+@OptIn(UnstableApi::class)
+internal fun VideoMetadata.orientationEffects(width: Int, height: Int): List<Effect> {
+    val config = buildOrientationNormalizationEffects(this.width, this.height, rotationDegrees, width, height)
+    return buildList {
+        if (config.counterClockwiseRotation != 0) {
+            add(ScaleAndRotateTransformation.Builder()
+                .setRotationDegrees(config.counterClockwiseRotation.toFloat())
+                .build())
+        }
+        add(Presentation.createForWidthAndHeight(
+            config.targetWidth,
+            config.targetHeight,
+            if (config.cropToFill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT,
+        ))
     }
 }
 
