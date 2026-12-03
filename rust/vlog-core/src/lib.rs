@@ -1,8 +1,23 @@
 #![forbid(unsafe_code)]
 
-//! Pure safe Rust core for TeamVlog (Wave 0 skeleton).
+//! SQLite-backed timeline and render planning for `TeamVlog`.
 
-/// Placeholder version check used during Wave 0 verification.
+mod db;
+mod error;
+mod geometry;
+mod models;
+mod planner;
+pub mod sync;
+
+#[cfg(test)]
+mod tests;
+
+pub use db::VlogEngine;
+pub use error::CoreError;
+pub use geometry::compute_landscape_crop;
+pub use models::*;
+
+/// Returns the version of the core crate.
 #[must_use]
 pub fn core_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
