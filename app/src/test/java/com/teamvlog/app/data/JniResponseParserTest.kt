@@ -1,0 +1,175 @@
+package com.teamvlog.app.data
+
+import com.teamvlog.app.core.contract.AppSettings
+import com.teamvlog.app.core.contract.ClipRecord
+import com.teamvlog.app.core.contract.ExportRecord
+import com.teamvlog.app.core.contract.HourBucket
+import com.teamvlog.app.core.contract.ListClipsFilter
+import com.teamvlog.app.core.contract.MarkNormalizedRequest
+import com.teamvlog.app.core.contract.NormalizedCropRect
+import com.teamvlog.app.core.contract.PeriodKind
+import com.teamvlog.app.core.contract.RecordExportRequest
+import com.teamvlog.app.core.contract.RegisterClipRequest
+import com.teamvlog.app.core.contract.RenderPlan
+import com.teamvlog.app.core.contract.RenderPlanRequest
+import com.teamvlog.app.core.contract.RenderSegment
+import com.teamvlog.app.core.contract.ResolutionPreset
+import com.teamvlog.app.core.contract.SyncStatus
+import com.teamvlog.app.core.contract.SyncSummary
+import com.teamvlog.app.core.contract.TimestampFormat
+import com.teamvlog.app.core.contract.TimestampStyle
+import com.teamvlog.app.core.contract.TwentyFourHourRing
+import com.teamvlog.app.core.contract.UpdateClipTrimRequest
+import com.teamvlog.app.core.contract.WidgetPeriod
+import com.teamvlog.app.core.contract.WidgetSnapshot
+import com.teamvlog.app.data.jni.JniResponseParser
+import com.teamvlog.app.data.jni.VlogCoreException
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class JniResponseParserTest {
+    @Test
+    fun periodVariantsUseTheNativeTypeDiscriminator() {
+        val variants = mapOf<String, PeriodKind>(
+            "hours24" to PeriodKind.Hours24(NOW, OFFSET),
+            "hours48" to PeriodKind.Hours48(NOW, OFFSET),
+            "calendarMonth" to PeriodKind.CalendarMonth(2026, 12, OFFSET),
+            "customRange" to PeriodKind.CustomRange(NOW - 3000, NOW, OFFSET),
+        )
+        for ((name, period) in variants) {
+            val json = roundTrip<PeriodKind>(period)
+            val tree = JniResponseParser.json.decodeFromString<JsonObject>(json)
+            assertEquals(name, tree.getValue("type").jsonPrimitive.content)
+            assertEquals(OFFSET.toString(), tree.getValue("utcOffsetSeconds").jsonPrimitive.content)
+            roundTrip(ListClipsFilter(period, includeDeleted = true))
+            roundTrip(RenderPlanRequest(period))
+        }
+    }
+
+    @Test
+    fun wireEnumsRoundTripWithExactValues() {
+        assertWireNames(TimestampFormat.entries, listOf("hm_colon", "hm_dot", "date_and_time"))
+        assertWireNames(TimestampStyle.entries, listOf("center_clean", "bottom_left_minimal", "pill_badge", "hidden"))
+        assertWireNames(ResolutionPreset.entries, listOf("hd_720p", "fhd_1080p"))
+        assertWireNames(SyncStatus.entries, listOf("local_only", "pending_upload", "synced", "sync_error"))
+        assertWireNames(WidgetPeriod.entries, listOf("hours24", "hours48", "month"))
+    }
+
+    @Test
+    fun clipAndCaptureRequestsRoundTrip() {
+        val clip = ClipRecord(
+            id = "clip-1", collaboratorId = "device", collaboratorName = "Equipe",
+            filePath = "/clips/clip-1.mp4", thumbnailPath = "/clips/thumb_clip-1.jpg",
+            recordedAtMs = NOW, utcOffsetSeconds = OFFSET, durationMs = 3000, trimStartMs = 150,
+            trimEndMs = 2200, width = 1920, height = 1080, isLandscapeNormalized = true,
+            projectTag = "trip", syncStatus = SyncStatus.LOCAL_ONLY, createdAtMs = NOW, updatedAtMs = NOW,
+        )
+        roundTrip(clip)
+        roundTrip(listOf(clip, clip.copy(id = "clip-2", thumbnailPath = null, projectTag = null)))
+        roundTrip(RegisterClipRequest("/cache/raw.mp4", NOW, OFFSET, 3000, 1920, 1080, 90))
+        roundTrip(MarkNormalizedRequest(clip.id, clip.filePath, clip.thumbnailPath, 2940, 1920, 1080))
+        roundTrip(UpdateClipTrimRequest(clip.id, 150, 2200))
+    }
+
+    @Test
+    fun renderRequestAndPlanRoundTripWithCutOrderAndCaption() {
+        val request = RenderPlanRequest(
+            period = PeriodKind.Hours48(NOW, OFFSET),
+            excludedClipIds = listOf("excluded"),
+            orderedClipIds = listOf("clip-2", "clip-1"),
+            batchTrimMs = 1750,
+            showTimestamp = true,
+            timestampFormat = TimestampFormat.DATE_AND_TIME,
+            timestampStyle = TimestampStyle.PILL_BADGE,
+            showDateOnDayChange = false,
+            showCollaboratorTag = true,
+            muteOriginalAudio = true,
+            resolution = ResolutionPreset.HD_720P,
+        )
+        val crop = NormalizedCropRect(0.0, 0.34179688, 1.0, 0.65820312, 1080, 1920)
+        val segment = RenderSegment("clip-2", "/clips/clip-2.mp4", 200, 1950, "02/12 · 14:26", "Equipe", crop)
+        roundTrip(request)
+        roundTrip(crop)
+        roundTrip(segment)
+        roundTrip(RenderPlan(1280, 720, 3500, true, request.timestampStyle, listOf(segment, segment.copy(
+            clipId = "clip-1", filePath = "/clips/clip-1.mp4", collaboratorBadge = null,
+        ))))
+    }
+
+    @Test
+    fun timelineWidgetSettingsSyncAndExportsRoundTrip() {
+        val buckets = List(24) { hour ->
+            HourBucket(hour, if (hour == 14) 1 else 0, if (hour == 14) 3000L else 0L)
+        }
+        roundTrip(buckets[14])
+        roundTrip(TwentyFourHourRing("02/12", 1, 3000, buckets))
+        roundTrip(WidgetSnapshot(WidgetPeriod.HOURS_48, "Últimas 48h", 1, 3000, "14:26", "/clips/thumb_clip.jpg"))
+        val defaults = AppSettings()
+        val encodedDefaults = roundTrip(defaults)
+        assertTrue(encodedDefaults.contains("\"defaultDurationSeconds\":3"))
+        assertTrue(encodedDefaults.contains("\"timestampStyle\":\"center_clean\""))
+        roundTrip(defaults.copy(defaultDurationSeconds = 5, muteAudioByDefault = true, widgetPeriod = WidgetPeriod.MONTH))
+        roundTrip(SyncSummary(localOnlyCount = 1, lastSyncAtMs = null))
+
+        val request = RecordExportRequest(
+            "Últimas 24h", NOW - 86_400_000, NOW, 1, 3000,
+            "/Movies/TeamVlog/TeamVlog.mp4", "content://media/external/video/media/1",
+        )
+        roundTrip(request)
+        roundTrip(ExportRecord(
+            "export-1", request.periodLabel, request.rangeStartMs, request.rangeEndMs, request.clipCount,
+            request.totalDurationMs, request.outputPath, request.mediaStoreUri, NOW + 3000,
+        ))
+    }
+
+    @Test
+    fun successIgnoresUnknownFieldsAndUsesAbsentDefaults() {
+        val settings = JniResponseParser.parse<AppSettings>(
+            """{"ok":true,"data":{"collaboratorName":"Henzo","futureSetting":5},"version":2}""",
+        )
+        assertEquals(AppSettings(collaboratorName = "Henzo"), settings)
+    }
+
+    @Test
+    fun errorEnvelopesPreserveNativeCodesAndMessages() {
+        for (code in listOf(
+            "NOT_INITIALIZED", "INVALID_JSON", "INVALID_ARGUMENT",
+            "NOT_FOUND", "DATABASE_ERROR", "INTERNAL_PANIC",
+        )) {
+            val failure = assertThrows(VlogCoreException::class.java) {
+                JniResponseParser.parse<AppSettings>(
+                    """{"ok":false,"error":{"code":"$code","message":"Native failure","extra":true}}""",
+                )
+            }
+            assertEquals(code, failure.code)
+            assertEquals("Native failure", failure.message)
+        }
+    }
+
+    @Test
+    fun incompleteOrMalformedEnvelopesAreRejected() {
+        for (input in listOf("bad JSON", """{"ok":true}""", """{"ok":false}""", """{"data":{}}""")) {
+            assertThrows(SerializationException::class.java) { JniResponseParser.parse<AppSettings>(input) }
+        }
+    }
+
+    private inline fun <reified T> roundTrip(value: T): String {
+        val encoded = JniResponseParser.encode<T>(value)
+        assertEquals(value, JniResponseParser.parse<T>("""{"ok":true,"data":$encoded}"""))
+        return encoded
+    }
+
+    private inline fun <reified T> assertWireNames(values: List<T>, encodedNames: List<String>) {
+        assertEquals(encodedNames.map { "\"$it\"" }, values.map { roundTrip(it) })
+    }
+
+    private companion object {
+        const val NOW = 1796224553000L
+        const val OFFSET = -10800
+    }
+}
