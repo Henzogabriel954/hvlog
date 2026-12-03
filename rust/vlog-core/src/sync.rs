@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::VISIBLE_CLIP;
 use crate::{CoreError, SyncSummary, VlogEngine};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,12 +87,14 @@ impl VlogEngine {
     pub fn get_sync_summary(&self) -> Result<SyncSummary, CoreError> {
         let cloud_sync_enabled = self.get_settings()?.cloud_sync_enabled;
         let summary = self.db.query_row(
-            "SELECT
+            &format!(
+                "SELECT
                 COUNT(CASE WHEN sync_status = 'local_only' THEN 1 END),
                 COUNT(CASE WHEN sync_status = 'pending_upload' THEN 1 END),
                 COUNT(CASE WHEN sync_status = 'synced' THEN 1 END),
                 (SELECT MAX(updated_at_ms) FROM sync_outbox WHERE status = 'synced')
-             FROM clips WHERE deleted_at_ms IS NULL",
+             FROM clips WHERE {VISIBLE_CLIP}"
+            ),
             [],
             |row| {
                 Ok(SyncSummary {

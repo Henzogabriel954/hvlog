@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -23,6 +23,10 @@ pub enum PeriodKind {
     CustomRange {
         start_ms: i64,
         end_ms: i64,
+        utc_offset_seconds: i32,
+    },
+    Project {
+        project_id: String,
         utc_offset_seconds: i32,
     },
 }
@@ -83,6 +87,32 @@ pub struct NormalizedCropRect {
     pub upright_height: i32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRecord {
+    pub id: String,
+    pub name: String,
+    pub duration_hours: i32,
+    pub starts_at_ms: i64,
+    pub ends_at_ms: i64,
+    pub utc_offset_seconds: i32,
+    pub clip_count: i32,
+    pub total_duration_ms: i64,
+    pub latest_thumbnail_path: Option<String>,
+    pub is_active: bool,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateProjectRequest {
+    pub name: String,
+    pub duration_hours: i32,
+    pub starts_at_ms: i64,
+    pub utc_offset_seconds: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipRecord {
@@ -99,6 +129,7 @@ pub struct ClipRecord {
     pub width: i32,
     pub height: i32,
     pub is_landscape_normalized: bool,
+    pub project_id: Option<String>,
     pub project_tag: Option<String>,
     pub sync_status: SyncStatus,
     pub created_at_ms: i64,
@@ -131,6 +162,8 @@ pub struct WidgetSnapshot {
     pub total_duration_ms: i64,
     pub last_clip_time_label: Option<String>,
     pub latest_thumbnail_path: Option<String>,
+    pub active_project_id: Option<String>,
+    pub project_ends_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +174,7 @@ pub struct WidgetSnapshot {
 )]
 pub struct RenderPlanRequest {
     pub period: PeriodKind,
+    pub project_id: Option<String>,
     #[serde(default)]
     pub excluded_clip_ids: Vec<String>,
     pub ordered_clip_ids: Option<Vec<String>>,
@@ -188,6 +222,7 @@ pub struct RenderPlan {
 #[serde(rename_all = "camelCase")]
 pub struct RecordExportRequest {
     pub period_label: String,
+    pub project_id: Option<String>,
     pub range_start_ms: i64,
     pub range_end_ms: i64,
     pub clip_count: i32,
@@ -200,6 +235,7 @@ pub struct RecordExportRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ExportRecord {
     pub id: String,
+    pub project_id: Option<String>,
     pub period_label: String,
     pub range_start_ms: i64,
     pub range_end_ms: i64,
@@ -219,6 +255,14 @@ pub struct ExportRecord {
 pub struct AppSettings {
     pub collaborator_id: String,
     pub collaborator_name: String,
+    #[serde(default)]
+    pub collaborator_first_name: String,
+    #[serde(default)]
+    pub collaborator_last_name: String,
+    #[serde(default)]
+    pub profile_completed: bool,
+    #[serde(default)]
+    pub active_project_id: Option<String>,
     pub default_duration_seconds: i32,
     pub resolution: ResolutionPreset,
     pub timestamp_format: TimestampFormat,
@@ -251,6 +295,7 @@ pub struct RegisterClipRequest {
     pub source_width: i32,
     pub source_height: i32,
     pub source_rotation_deg: i32,
+    pub project_id: Option<String>,
     pub project_tag: Option<String>,
 }
 
@@ -269,6 +314,8 @@ pub struct MarkNormalizedRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ListClipsFilter {
     pub period: PeriodKind,
+    pub project_id: Option<String>,
+    /// Retained for v1 callers. Public clip queries only return non-deleted clips.
     #[serde(default)]
     pub include_deleted: bool,
 }
@@ -295,6 +342,13 @@ pub struct DeleteClipResult {
     pub clip_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteProjectResult {
+    pub deleted: bool,
+    pub project_id: String,
+}
+
 const fn enabled() -> bool {
     true
 }
@@ -313,6 +367,10 @@ impl Default for AppSettings {
         Self {
             collaborator_id: "local-user".into(),
             collaborator_name: "Equipe".into(),
+            collaborator_first_name: String::new(),
+            collaborator_last_name: String::new(),
+            profile_completed: false,
+            active_project_id: None,
             default_duration_seconds: 3,
             resolution: ResolutionPreset::default(),
             timestamp_format: TimestampFormat::default(),
