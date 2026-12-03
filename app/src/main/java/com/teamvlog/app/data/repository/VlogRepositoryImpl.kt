@@ -5,10 +5,12 @@ import android.provider.Settings
 import android.util.Log
 import com.teamvlog.app.core.contract.AppSettings
 import com.teamvlog.app.core.contract.ClipRecord
+import com.teamvlog.app.core.contract.CreateProjectRequest
 import com.teamvlog.app.core.contract.ExportRecord
 import com.teamvlog.app.core.contract.ListClipsFilter
 import com.teamvlog.app.core.contract.MarkNormalizedRequest
 import com.teamvlog.app.core.contract.PeriodKind
+import com.teamvlog.app.core.contract.ProjectRecord
 import com.teamvlog.app.core.contract.RecordExportRequest
 import com.teamvlog.app.core.contract.RegisterClipRequest
 import com.teamvlog.app.core.contract.RenderPlan
@@ -26,9 +28,12 @@ import com.teamvlog.app.media.LandscapeNormalizerApi
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -47,15 +52,21 @@ class VlogRepositoryImpl(
     private var initialized = false
     private var activePeriod: PeriodKind? = null
 
+    private val initializationFinished = MutableStateFlow(false)
     private val clips = MutableStateFlow<List<ClipRecord>>(emptyList())
     private val settings = MutableStateFlow(AppSettings())
     private val exports = MutableStateFlow<List<ExportRecord>>(emptyList())
     private val widgetSnapshot = MutableStateFlow<WidgetSnapshot?>(null)
+    private val projects = MutableStateFlow<List<ProjectRecord>>(emptyList())
+    private val activeProject = MutableStateFlow<ProjectRecord?>(null)
 
+    override val isInitializedFlow = initializationFinished.asStateFlow()
     override val clipsFlow = clips.asStateFlow()
     override val settingsFlow = settings.asStateFlow()
     override val exportsFlow = exports.asStateFlow()
     override val widgetSnapshotFlow = widgetSnapshot.asStateFlow()
+    override val projectsFlow = projects.asStateFlow()
+    override val activeProjectFlow = activeProject.asStateFlow()
 
     override suspend fun initialize() = locked { }
 
@@ -69,37 +80,59 @@ class VlogRepositoryImpl(
         sourceRotationDeg: Int,
         targetResolution: ResolutionPreset,
         projectTag: String?,
-    ): Result<ClipRecord> = resultOfChange {
-        val directory = File(context.filesDir, "clips")
-        check(directory.mkdirs() || directory.isDirectory) { "Cannot create clips directory" }
-        val request = RegisterClipRequest(
-            rawFile.absolutePath, recordedAtMs, utcOffsetSeconds, durationMs,
-            sourceWidth, sourceHeight, sourceRotationDeg, projectTag,
-        )
-        val clip = parse<ClipRecord>(VlogCoreBridge.nativeRegisterClip(encode(request)))
-        val video = File(directory, "${clip.id}.mp4")
-        val thumbnail = File(directory, "thumb_${clip.id}.jpg")
-        val normalized = try {
-            val output = normalizer.normalize(rawFile, video, thumbnail, targetResolution)
-            val mark = MarkNormalizedRequest(
-                clip.id, video.absolutePath, thumbnail.absolutePath,
-                output.durationMs, output.width, output.height,
+        projectId: String?,
+    ): Result<ClipRecord> = try {
+        resultOfChange {
+            val directory = File(context.filesDir, "clips")
+            check(directory.mkdirs() || directory.isDirectory) { "Cannot create clips directory" }
+            val request = RegisterClipRequest(
+                rawFile.absolutePath, recordedAtMs, utcOffsetSeconds, durationMs,
+                sourceWidth, sourceHeight, sourceRotationDeg,
+                projectId = projectId ?: activeProjectFlow.value?.id ?: settingsFlow.value.activeProjectId,
+                projectTag = projectTag ?: activeProjectFlow.value?.name,
             )
-            parse<ClipRecord>(VlogCoreBridge.nativeMarkClipNormalized(encode(mark)))
-        } catch (failure: Exception) {
-            video.delete()
-            thumbnail.delete()
-            try {
-                deleteNativeClip(clip.id)
-            } catch (cleanupFailure: Exception) {
-                failure.addSuppressed(cleanupFailure)
+            val clip = parse<ClipRecord>(VlogCoreBridge.nativeRegisterClip(encode(request)))
+            val video = File(directory, "${clip.id}.mp4")
+            val thumbnail = File(directory, "thumb_${clip.id}.jpg")
+            val normalized = try {
+                val output = normalizer.normalize(rawFile, video, thumbnail, targetResolution)
+                coroutineContext.ensureActive()
+                val mark = MarkNormalizedRequest(
+                    clip.id, video.absolutePath, thumbnail.absolutePath,
+                    output.durationMs, output.width, output.height,
+                )
+                parse<ClipRecord>(VlogCoreBridge.nativeMarkClipNormalized(encode(mark)))
+            } catch (failure: Exception) {
+                video.delete()
+                thumbnail.delete()
+                try {
+                    deleteNativeClip(clip.id)
+                } catch (cleanupFailure: Exception) {
+                    failure.addSuppressed(cleanupFailure)
+                }
+                throw failure
             }
-            throw failure
+            refreshAfterWrite { refreshProjectViews() }
+            normalized
         }
-        rawFile.delete()
-        refreshAfterWrite { refreshClipsAndWidget() }
-        normalized
+    } finally {
+        withContext(NonCancellable + ioDispatcher) { rawFile.delete() }
     }
+
+    override suspend fun registerAndNormalizeClip(
+        rawFile: File,
+        recordedAtMs: Long,
+        utcOffsetSeconds: Int,
+        durationMs: Long,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        sourceRotationDeg: Int,
+        targetResolution: ResolutionPreset,
+        projectTag: String?,
+    ): Result<ClipRecord> = registerAndNormalizeClip(
+        rawFile, recordedAtMs, utcOffsetSeconds, durationMs, sourceWidth, sourceHeight,
+        sourceRotationDeg, targetResolution, projectTag, projectId = null,
+    )
 
     override suspend fun listClips(period: PeriodKind, includeDeleted: Boolean): Result<List<ClipRecord>> =
         resultOf { loadClips(period, includeDeleted) }
@@ -111,13 +144,32 @@ class VlogRepositoryImpl(
     ): Result<ClipRecord> = resultOfChange {
         val request = UpdateClipTrimRequest(clipId, trimStartMs, trimEndMs)
         val clip = parse<ClipRecord>(VlogCoreBridge.nativeUpdateClipTrim(encode(request)))
-        refreshAfterWrite { refreshClipsAndWidget() }
+        refreshAfterWrite { refreshProjectViews() }
         clip
     }
 
     override suspend fun deleteClip(clipId: String): Result<Unit> = resultOfChange {
         deleteNativeClip(clipId)
-        refreshAfterWrite { refreshClipsAndWidget() }
+        refreshAfterWrite { refreshProjectViews() }
+    }
+
+    override suspend fun createProject(request: CreateProjectRequest): Result<ProjectRecord> = resultOfChange {
+        val project = parse<ProjectRecord>(VlogCoreBridge.nativeCreateProject(encode(request)))
+        refreshAfterWrite { refreshProjectViews(reloadSettings = true) }
+        project
+    }
+
+    override suspend fun listProjects(): Result<List<ProjectRecord>> = resultOf { loadProjects() }
+
+    override suspend fun setActiveProject(projectId: String): Result<ProjectRecord> = resultOfChange {
+        val project = parse<ProjectRecord>(VlogCoreBridge.nativeSetActiveProject(projectId))
+        refreshAfterWrite { refreshProjectViews(reloadSettings = true) }
+        project
+    }
+
+    override suspend fun deleteProject(projectId: String): Result<Unit> = resultOfChange {
+        parse<DeleteResponse>(VlogCoreBridge.nativeDeleteProject(projectId))
+        refreshAfterWrite { refreshProjectViews(reloadSettings = true) }
     }
 
     override suspend fun get24HourRing(anchorMs: Long, utcOffsetSec: Int): Result<TwentyFourHourRing> =
@@ -143,7 +195,7 @@ class VlogRepositoryImpl(
     override suspend fun updateSettings(settings: AppSettings): Result<AppSettings> = resultOfChange {
         val updated = parse<AppSettings>(VlogCoreBridge.nativeUpdateSettings(encode(settings)))
         this.settings.value = updated
-        refreshAfterWrite { refreshWidget() }
+        refreshAfterWrite { refreshProjectViews() }
         updated
     }
 
@@ -157,6 +209,14 @@ class VlogRepositoryImpl(
 
     private fun initializeLocked() {
         if (initialized) return
+        val abandonedBefore = System.currentTimeMillis() - RAW_CAPTURE_MAX_AGE_MS
+        context.cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.startsWith("raw_") && file.extension == "mp4" &&
+                file.lastModified() < abandonedBefore
+            ) {
+                file.delete()
+            }
+        }
         VlogCoreBridge.requireLoaded()
         val database = File(context.filesDir, "team-vlog.sqlite3")
         val deviceId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
@@ -165,7 +225,7 @@ class VlogRepositoryImpl(
         check(result.initialized) { "Vlog database initialization failed" }
         settings.value = loadSettings()
         exports.value = loadExports(DEFAULT_EXPORT_LIMIT)
-        refreshClipsAndWidget()
+        refreshProjectViews()
         initialized = true
     }
 
@@ -174,29 +234,44 @@ class VlogRepositoryImpl(
 
     private fun loadSettings(): AppSettings = parse(VlogCoreBridge.nativeGetSettings())
 
+    private fun loadProjects(): List<ProjectRecord> = parse(VlogCoreBridge.nativeListProjects())
+
     private fun loadExports(limit: Int): List<ExportRecord> = parse(VlogCoreBridge.nativeListExports(limit))
 
     private fun deleteNativeClip(clipId: String) {
         parse<DeleteResponse>(VlogCoreBridge.nativeDeleteClip(clipId))
     }
 
-    private fun refreshClipsAndWidget() {
+    private fun refreshProjectViews(reloadSettings: Boolean = false) {
+        if (reloadSettings) settings.value = loadSettings()
+        val projectList = loadProjects()
+        val nextActive = projectList.firstOrNull { it.id == settings.value.activeProjectId }
+        val previousActiveId = activeProject.value?.id
+        val selectedProject = activePeriod as? PeriodKind.Project
+        if (selectedProject != null &&
+            (projectList.none { it.id == selectedProject.projectId } ||
+                (selectedProject.projectId == previousActiveId && previousActiveId != nextActive?.id))
+        ) {
+            activePeriod = null
+        }
+        projects.value = projectList
+        activeProject.value = nextActive
         val now = Instant.now()
         val offset = now.utcOffsetSeconds()
-        clips.value = loadClips(activePeriod ?: PeriodKind.Hours24(now.toEpochMilli(), offset))
+        val projectPeriod = nextActive?.let { PeriodKind.Project(it.id, it.utcOffsetSeconds) }
+        clips.value = loadClips(activePeriod ?: projectPeriod ?: PeriodKind.Hours24(now.toEpochMilli(), offset))
         widgetSnapshot.value = parse(VlogCoreBridge.nativeGetWidgetSnapshot(now.toEpochMilli(), offset))
-    }
-
-    private fun refreshWidget() {
-        val now = Instant.now()
-        widgetSnapshot.value = parse(VlogCoreBridge.nativeGetWidgetSnapshot(now.toEpochMilli(), now.utcOffsetSeconds()))
     }
 
     private fun Instant.utcOffsetSeconds(): Int = ZoneId.systemDefault().rules.getOffset(this).totalSeconds
 
     private suspend fun <T> locked(operation: suspend () -> T): T = withContext(ioDispatcher) {
         mutex.withLock {
-            initializeLocked()
+            try {
+                initializeLocked()
+            } finally {
+                initializationFinished.value = true
+            }
             operation()
         }
     }
@@ -241,6 +316,7 @@ class VlogRepositoryImpl(
 
     private companion object {
         const val DEFAULT_EXPORT_LIMIT = 30
+        const val RAW_CAPTURE_MAX_AGE_MS = 10 * 60 * 1000L
         const val TAG = "VlogRepository"
     }
 }

@@ -5,6 +5,7 @@ import com.teamvlog.app.core.contract.NormalizedCropRect
 import com.teamvlog.app.core.contract.RenderPlan
 import com.teamvlog.app.core.contract.RenderSegment
 import com.teamvlog.app.core.contract.TimestampStyle
+import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -49,6 +50,41 @@ class MediaConfigurationTest {
         assertEquals(PixelCrop(0, 656, 1080, 1263), centerCrop(1080, 1920, 480, 270))
         assertEquals(PixelCrop(0, 0, 1280, 720), centerCrop(1280, 720, 480, 270))
         assertEquals(PixelCrop(320, 0, 1600, 720), centerCrop(1920, 720, 480, 270))
+    }
+
+    @Test
+    fun orientationEffectsRotateClockwiseMetadataIntoPixels() {
+        val expectedCounterClockwise = mapOf(0 to 0, 90 to 270, 180 to 180, 270 to 90)
+        for ((sourceRotation, effectRotation) in expectedCounterClockwise) {
+            val config = buildOrientationNormalizationEffects(1920, 1080, sourceRotation, 1280, 720)
+            assertEquals(effectRotation, config.counterClockwiseRotation)
+            assertEquals(1280, config.targetWidth)
+            assertEquals(720, config.targetHeight)
+            assertEquals(sourceRotation % 180 != 0, config.cropToFill)
+        }
+    }
+
+    @Test
+    fun orientationsCropBasedOnTheUprightAspectRatio() {
+        assertTrue(buildOrientationNormalizationEffects(1080, 1920, 0, 1280, 720).cropToFill)
+        assertFalse(buildOrientationNormalizationEffects(1080, 1920, 90, 1280, 720).cropToFill)
+        assertFalse(buildOrientationNormalizationEffects(1080, 1920, 270, 1920, 1080).cropToFill)
+        assertTrue(buildOrientationNormalizationEffects(1440, 1080, 180, 1920, 1080).cropToFill)
+        assertThrows(IllegalArgumentException::class.java) {
+            buildOrientationNormalizationEffects(1920, 1080, 0, 1080, 1920)
+        }
+    }
+
+    @Test
+    fun compilationFilenameUsesAMinuteTimestampAndSafeProjectSlug() {
+        val timestamp = LocalDateTime.of(2026, 12, 3, 7, 5, 59)
+        assertEquals("TeamVlog_48-horas-em-sao-paulo_20261203_0705.mp4",
+            compilationFilename("../48 Horas em São Paulo!\\", timestamp))
+        for (name in listOf(null, " ", "../?!", "🎥")) {
+            assertEquals("TeamVlog_20261203_0705.mp4", compilationFilename(name, timestamp))
+        }
+        assertEquals("TeamVlog_${"a".repeat(80)}_20261203_0705.mp4",
+            compilationFilename("a".repeat(250), timestamp))
     }
 
     @Test

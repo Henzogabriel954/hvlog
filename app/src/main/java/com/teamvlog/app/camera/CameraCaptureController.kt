@@ -71,6 +71,15 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
     private val zoomObserver = Observer<ZoomState> { updateControls() }
     private val torchObserver = Observer<Int> { updateControls() }
     private val lifecycleObserver = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) {
+            if (orientationListener.canDetectOrientation()) orientationListener.enable()
+        }
+
+        override fun onStop(owner: LifecycleOwner) {
+            orientationListener.disable()
+            deviceRotation = null
+        }
+
         override fun onDestroy(owner: LifecycleOwner) {
             if (lifecycleOwner === owner) unbind()
         }
@@ -132,7 +141,6 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                     lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
                     bound.cameraInfo.zoomState.observe(lifecycleOwner, zoomObserver)
                     bound.cameraInfo.torchState.observe(lifecycleOwner, torchObserver)
-                    if (orientationListener.canDetectOrientation()) orientationListener.enable()
                     updateControls()
                     capture.value = CaptureState.Idle
                 } catch (failure: Exception) {
