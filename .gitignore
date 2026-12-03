@@ -1,0 +1,11 @@
+local.properties
+*.apk
+*.aab
+*.iml
+.idea/
+.gradle/
+build/
+target/
+app/src/main/jniLibs/
+.DS_Store
+*.log

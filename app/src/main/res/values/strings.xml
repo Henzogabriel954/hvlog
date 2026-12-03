@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TeamVlog</string>
+    <string name="widget_label">TeamVlog Rápido</string>
+    <string name="widget_description">Atalho direto para gravar clipes 16:9 e acompanhar o resumo da equipe.</string>
+</resources>
