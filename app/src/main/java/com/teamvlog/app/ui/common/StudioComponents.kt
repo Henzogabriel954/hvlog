@@ -14,7 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -101,7 +101,7 @@ internal fun <T> ChipRow(
 @Composable
 internal fun ClipThumbnail(path: String?, modifier: Modifier = Modifier) {
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(StudioBorder), Alignment.Center) {
-        Icon(Icons.Outlined.Videocam, contentDescription = null, Modifier.size(20.dp), tint = StudioMuted)
+        Icon(Icons.Filled.Videocam, contentDescription = null, Modifier.size(20.dp), tint = StudioMuted)
         if (!path.isNullOrBlank()) {
             AsyncImage(
                 model = if (path.startsWith('/')) File(path) else path,

@@ -16,7 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -115,7 +115,7 @@ fun ExportScreen(
                             onClick = { shareError = !shareExport(context, active) },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(Icons.Outlined.Share, null, Modifier.padding(end = 8.dp))
+                            Icon(Icons.Filled.Share, null, Modifier.padding(end = 8.dp))
                             Text("Compartilhar")
                         }
                         if (shareError) {

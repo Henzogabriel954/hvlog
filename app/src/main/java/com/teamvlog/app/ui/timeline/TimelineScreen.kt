@@ -20,8 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -244,7 +244,7 @@ private fun TimelineClipCard(clip: ClipRecord, onPreview: () -> Unit, onDelete: 
                 Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f), contentAlignment = Alignment.Center) {
                     ClipThumbnail(clip.thumbnailPath, Modifier.matchParentSize())
                     Icon(
-                        Icons.Outlined.PlayCircleOutline, "Reproduzir clipe de ${clip.clockLabel()}",
+                        Icons.Filled.PlayCircle, "Reproduzir clipe de ${clip.clockLabel()}",
                         Modifier.size(30.dp).background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50)),
                         tint = Color.White,
                     )
@@ -260,7 +260,7 @@ private fun TimelineClipCard(clip: ClipRecord, onPreview: () -> Unit, onDelete: 
             ) {
                 Text(secondsLabel(clip.effectiveDurationMs), style = CameraDigits)
                 IconButton(onClick = onDelete, enabled = canDelete) {
-                    Icon(Icons.Outlined.DeleteOutline, "Excluir clipe de ${clip.clockLabel()}", tint = StudioMuted)
+                    Icon(Icons.Filled.Delete, "Excluir clipe de ${clip.clockLabel()}", tint = StudioMuted)
                 }
             }
         }

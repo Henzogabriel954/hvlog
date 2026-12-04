@@ -89,25 +89,25 @@ private fun WidgetContent(snapshot: WidgetSnapshot, thumbnail: Bitmap?) {
         Box(GlanceModifier.fillMaxSize().padding(9.dp), contentAlignment = Alignment.TopCenter) {
             Text(
                 snapshot.periodLabel, maxLines = 1,
-                style = TextStyle(color = ColorProvider(Color(0xFFF4F4F6)), fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                style = TextStyle(color = ColorProvider(Color(0xFFFFFFFF)), fontSize = 14.sp, fontWeight = FontWeight.Medium),
             )
         }
         Box(
-            GlanceModifier.size(48.dp).background(ImageProvider(R.drawable.widget_camera_button))
+            GlanceModifier.size(54.dp).background(ImageProvider(R.drawable.widget_camera_button))
                 .clickable(quickRecord),
             contentAlignment = Alignment.Center,
         ) {
             Image(
                 ImageProvider(R.drawable.ic_camera_widget),
                 contentDescription = context.getString(R.string.widget_quick_record),
-                modifier = GlanceModifier.size(24.dp),
+                modifier = GlanceModifier.size(28.dp),
             )
         }
         Box(GlanceModifier.fillMaxSize().padding(9.dp), contentAlignment = Alignment.BottomCenter) {
             Text(
                 "${clipCountLabel(snapshot.clipCount)} · ${durationLabel(snapshot.totalDurationMs)}",
                 maxLines = 1,
-                style = TextStyle(color = ColorProvider(Color(0xFFF5A623)), fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                style = TextStyle(color = ColorProvider(Color(0xFFFFFFFF)), fontSize = 15.sp, fontWeight = FontWeight.Bold),
             )
         }
     }

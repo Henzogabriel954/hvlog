@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.teamvlog.app.core.contract.CreateProjectRequest
+import com.teamvlog.app.core.contract.ProjectRecord
+import com.teamvlog.app.core.contract.UpdateProjectRequest
 import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.ui.common.ChipRow
 import com.teamvlog.app.ui.common.StudioHeader
@@ -40,6 +43,8 @@ import com.teamvlog.app.ui.theme.StudioBorder
 import com.teamvlog.app.ui.theme.StudioMuted
 import com.teamvlog.app.ui.theme.StudioPanel
 import com.teamvlog.app.ui.theme.TimestampAmber
+import java.time.Instant
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import kotlinx.coroutines.launch
 
@@ -68,28 +73,59 @@ fun CreateProjectScreen(
     onBack: () -> Unit,
     onCreated: () -> Unit,
     modifier: Modifier = Modifier,
+    existingProject: ProjectRecord? = null,
+    onDeleted: () -> Unit = {},
 ) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var preset by rememberSaveable { mutableStateOf(ProjectDuration.HOURS_24) }
-    var custom by rememberSaveable { mutableStateOf("") }
-    var unit by rememberSaveable { mutableStateOf(ProjectDurationUnit.HOURS) }
+    val initialHours = existingProject?.durationHours ?: 24
+    val initialUnit = if (initialHours % 24 == 0) ProjectDurationUnit.DAYS else ProjectDurationUnit.HOURS
+    val initialPreset = ProjectDuration.entries.firstOrNull { it.hours == initialHours } ?: ProjectDuration.CUSTOM
+    val projectId = existingProject?.id
+    var name by rememberSaveable(projectId) { mutableStateOf(existingProject?.name.orEmpty()) }
+    var preset by rememberSaveable(projectId) { mutableStateOf(initialPreset) }
+    var custom by rememberSaveable(projectId) {
+        mutableStateOf(if (initialPreset == ProjectDuration.CUSTOM) (initialHours / initialUnit.hours).toString() else "")
+    }
+    var unit by rememberSaveable(projectId) {
+        mutableStateOf(if (initialPreset == ProjectDuration.CUSTOM) initialUnit else ProjectDurationUnit.HOURS)
+    }
+    var confirmDeletion by rememberSaveable(projectId) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val now by rememberProjectClock()
     val hours = preset.durationHours(custom, unit)
     val invalidDuration = preset == ProjectDuration.CUSTOM && custom.isNotEmpty() && hours == null
+    val title = if (existingProject == null) "Novo projeto" else "Editar projeto"
+    val start = remember(existingProject) {
+        existingProject?.let {
+            ZonedDateTime.ofInstant(Instant.ofEpochMilli(it.startsAtMs), ZoneOffset.ofTotalSeconds(it.utcOffsetSeconds))
+        }
+    } ?: now
 
-    BackHandler(enabled = allowBack && saving) {}
+    fun submit(failureMessage: String, onSuccess: () -> Unit, operation: suspend () -> Result<*>) {
+        if (saving) return
+        saving = true
+        error = null
+        focus.clearFocus()
+        scope.launch {
+            try {
+                operation().onSuccess { onSuccess() }.onFailure { error = failureMessage }
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    BackHandler(enabled = !allowBack || saving) {}
     Column(modifier.fillMaxSize().imePadding()) {
-        if (allowBack) StudioHeader(onBack = { if (!saving) onBack() }, title = "Novo projeto")
+        if (allowBack) StudioHeader(onBack = { if (!saving) onBack() }, title = title)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                if (!allowBack) Text("Novo projeto", style = MaterialTheme.typography.headlineLarge)
+                if (!allowBack) Text(title, style = MaterialTheme.typography.headlineLarge)
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -128,8 +164,9 @@ fun CreateProjectScreen(
                     border = BorderStroke(1.dp, StudioBorder),
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Início · Agora", color = StudioMuted)
-                        val deadline = hours?.let { now.plusHours(it.toLong()).format(ProjectDeadlineFormat) }
+                        val startLabel = if (existingProject == null) "Agora" else start.format(ProjectDeadlineFormat)
+                        Text("Início · $startLabel", color = StudioMuted)
+                        val deadline = hours?.let { start.plusHours(it.toLong()).format(ProjectDeadlineFormat) }
                         Text(
                             deadline?.let { "Termina em $it" } ?: "Defina a duração para ver o término",
                             color = TimestampAmber,
@@ -137,30 +174,52 @@ fun CreateProjectScreen(
                         )
                     }
                 }
-                if (failed) Text("Não foi possível criar o projeto.", color = MaterialTheme.colorScheme.error)
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Button(
                     onClick = {
-                        if (hours != null && name.isNotBlank() && !saving) {
-                            saving = true
-                            failed = false
-                            focus.clearFocus()
-                            val start = ZonedDateTime.now()
-                            val request = CreateProjectRequest(name.trim(), hours, start.toInstant().toEpochMilli(), start.offset.totalSeconds)
-                            scope.launch {
-                                try {
-                                    repository.createProject(request)
-                                        .onSuccess { onCreated() }
-                                        .onFailure { failed = true }
-                                } finally {
-                                    saving = false
-                                }
+                        val trimmedName = name.trim()
+                        if (hours != null && trimmedName.isNotEmpty()) {
+                            if (projectId == null) {
+                                val createdAt = ZonedDateTime.now()
+                                val request = CreateProjectRequest(
+                                    trimmedName, hours, createdAt.toInstant().toEpochMilli(), createdAt.offset.totalSeconds,
+                                )
+                                submit("Não foi possível criar o projeto.", onCreated) { repository.createProject(request) }
+                            } else {
+                                val request = UpdateProjectRequest(projectId, trimmedName, hours)
+                                submit("Não foi possível salvar o projeto.", onCreated) { repository.updateProject(request) }
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = name.isNotBlank() && hours != null && !saving,
-                ) { Text(if (saving) "Criando projeto..." else "Criar e começar a gravar") }
+                ) {
+                    Text(
+                        when {
+                            saving -> "Aguarde..."
+                            existingProject != null -> "Salvar alterações"
+                            else -> "Criar e começar a gravar"
+                        },
+                    )
+                }
+                if (existingProject != null) {
+                    TextButton(
+                        onClick = { confirmDeletion = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !saving,
+                    ) { Text("Excluir projeto", color = MaterialTheme.colorScheme.error) }
+                }
             }
         }
+    }
+    if (confirmDeletion && existingProject != null) {
+        DeleteProjectDialog(
+            project = existingProject,
+            onDismiss = { confirmDeletion = false },
+            onConfirm = {
+                confirmDeletion = false
+                submit("Não foi possível excluir o projeto.", onDeleted) { repository.deleteProject(existingProject.id) }
+            },
+        )
     }
 }

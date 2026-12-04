@@ -1,6 +1,8 @@
 package com.teamvlog.app.ui.navigation
 
+import android.content.pm.ActivityInfo
 import android.net.Uri
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,12 +27,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.teamvlog.app.core.contract.PeriodKind
+import com.teamvlog.app.core.contract.ProjectRecord
 import com.teamvlog.app.core.contract.TeamVlogDependencies
 import com.teamvlog.app.ui.camera.CameraScreen
 import com.teamvlog.app.ui.camera.CameraViewModel
+import com.teamvlog.app.ui.common.StudioHeader
 import com.teamvlog.app.ui.common.hours24
 import com.teamvlog.app.ui.editor.CompileEditorScreen
 import com.teamvlog.app.ui.editor.CompileEditorViewModel
@@ -37,6 +43,7 @@ import com.teamvlog.app.ui.export.ExportScreen
 import com.teamvlog.app.ui.export.ExportViewModel
 import com.teamvlog.app.ui.onboarding.OnboardingProfileScreen
 import com.teamvlog.app.ui.projects.CreateProjectScreen
+import com.teamvlog.app.ui.projects.ProjectsHomeScreen
 import com.teamvlog.app.ui.projects.ProjectsSheet
 import com.teamvlog.app.ui.settings.SettingsSheet
 import com.teamvlog.app.ui.theme.StudioBlack
@@ -46,8 +53,10 @@ import com.teamvlog.app.ui.timeline.TimelineViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 
+private const val HomeRoute = "home"
 private const val CameraRoute = "camera"
-private const val CreateProjectRoute = "create-project"
+private const val CreateProjectRoute = "create-project?firstProject={firstProject}"
+private const val EditProjectRoute = "edit-project/{projectId}"
 private const val TimelineRoute = "timeline"
 private const val EditorRoute = "editor?periodType={periodType}"
 private const val ExportRoute = "export"
@@ -62,25 +71,29 @@ fun TeamVlogNavHost(
     val repository = dependencies.repository
     val initialized by repository.isInitializedFlow.collectAsStateWithLifecycle()
     val settings by repository.settingsFlow.collectAsStateWithLifecycle()
-    val projects by repository.projectsFlow.collectAsStateWithLifecycle()
-    val activeProject by repository.activeProjectFlow.collectAsStateWithLifecycle()
+    var promptForFirstProject by rememberSaveable { mutableStateOf(false) }
     val needsProfile = !settings.profileCompleted ||
         settings.collaboratorFirstName.isBlank() || settings.collaboratorLastName.isBlank()
+
+    if (!initialized || needsProfile) ScreenOrientation(currentRoute = null)
 
     TeamVlogTheme {
         Surface(modifier.fillMaxSize(), color = StudioBlack) {
             val contentModifier = Modifier.safeDrawingPadding()
             when {
                 !initialized -> LoadingScreen(contentModifier)
-                needsProfile -> OnboardingProfileScreen(repository, contentModifier)
-                activeProject == null && projects.isEmpty() -> CreateProjectScreen(
-                    repository = repository,
-                    allowBack = false,
-                    onBack = {},
-                    onCreated = {},
+                needsProfile -> {
+                    LaunchedEffect(Unit) { promptForFirstProject = true }
+                    OnboardingProfileScreen(repository, contentModifier)
+                }
+                else -> TeamVlogNavigation(
+                    dependencies,
+                    quickRecordNonce,
+                    openQuickRecord,
+                    promptForFirstProject,
+                    onFirstPromptHandled = { promptForFirstProject = false },
                     modifier = contentModifier,
                 )
-                else -> TeamVlogNavigation(dependencies, quickRecordNonce, openQuickRecord, contentModifier)
             }
         }
     }
@@ -91,51 +104,114 @@ private fun TeamVlogNavigation(
     dependencies: TeamVlogDependencies,
     quickRecordNonce: Int,
     openQuickRecord: Boolean,
+    promptForFirstProject: Boolean,
+    onFirstPromptHandled: () -> Unit,
     modifier: Modifier,
 ) {
     val navigator = rememberNavController()
     val repository = dependencies.repository
+    val backStackEntry by navigator.currentBackStackEntryAsState()
     val exportModel = viewModel { ExportViewModel(repository, dependencies.mediaPipeline) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showProjects by rememberSaveable { mutableStateOf(false) }
 
-    suspend fun openCamera() {
-        navigator.currentBackStackEntryFlow.first()
+    fun openCamera() {
         showSettings = false
         showProjects = false
         if (navigator.currentDestination?.route != CameraRoute) {
-            navigator.popBackStack(CameraRoute, inclusive = false)
+            navigator.navigate(CameraRoute) {
+                popUpTo(HomeRoute)
+                launchSingleTop = true
+            }
         }
     }
 
-    LaunchedEffect(quickRecordNonce) {
-        if (quickRecordNonce > 0) openCamera()
+    fun openTimeline() {
+        navigator.navigate(TimelineRoute) { launchSingleTop = true }
     }
-    LaunchedEffect(openQuickRecord) {
-        if (openQuickRecord) openCamera()
+
+    fun editProject(project: ProjectRecord) {
+        showProjects = false
+        navigator.navigate("edit-project/${Uri.encode(project.id)}") { launchSingleTop = true }
+    }
+
+    ScreenOrientation(backStackEntry?.destination?.route)
+
+    LaunchedEffect(quickRecordNonce, openQuickRecord) {
+        navigator.currentBackStackEntryFlow.first()
+        if (quickRecordNonce > 0 || openQuickRecord) {
+            openCamera()
+        } else if (promptForFirstProject && repository.projectsFlow.value.isEmpty() &&
+            navigator.currentDestination?.route == HomeRoute
+        ) {
+            navigator.navigate("create-project?firstProject=true")
+        }
+        if (promptForFirstProject) onFirstPromptHandled()
     }
 
     NavHost(
         navController = navigator,
-        startDestination = CameraRoute,
+        startDestination = HomeRoute,
         modifier = modifier,
     ) {
+        composable(HomeRoute) {
+            ProjectsHomeScreen(
+                repository = repository,
+                onCamera = ::openCamera,
+                onTimeline = ::openTimeline,
+                onSettings = { showSettings = true },
+                onCreate = { navigator.navigate("create-project") { launchSingleTop = true } },
+                onEdit = ::editProject,
+            )
+        }
         composable(CameraRoute) {
             val model = viewModel { CameraViewModel(repository, dependencies.cameraController) }
             CameraScreen(
                 viewModel = model,
-                onTimeline = { navigator.navigate(TimelineRoute) { launchSingleTop = true } },
+                onBack = { navigator.popBackStack(HomeRoute, inclusive = false) },
+                onTimeline = ::openTimeline,
                 onSettings = { showSettings = true },
                 onProjects = { showProjects = true },
             )
         }
-        composable(CreateProjectRoute) {
+        composable(
+            CreateProjectRoute,
+            arguments = listOf(navArgument("firstProject") {
+                type = NavType.BoolType
+                defaultValue = false
+            }),
+        ) { entry ->
             CreateProjectScreen(
                 repository = repository,
-                allowBack = true,
+                allowBack = entry.arguments?.getBoolean("firstProject") != true,
                 onBack = { navigator.popBackStack() },
-                onCreated = { navigator.popBackStack(CameraRoute, inclusive = false) },
+                onCreated = ::openCamera,
             )
+        }
+        composable(
+            EditProjectRoute,
+            arguments = listOf(navArgument("projectId") { type = NavType.StringType }),
+        ) { entry ->
+            val projects by repository.projectsFlow.collectAsStateWithLifecycle()
+            val project = projects.firstOrNull { it.id == entry.arguments?.getString("projectId") }
+            if (project != null) {
+                CreateProjectScreen(
+                    repository = repository,
+                    allowBack = true,
+                    onBack = { navigator.popBackStack() },
+                    onCreated = { navigator.popBackStack() },
+                    existingProject = project,
+                    onDeleted = {
+                        if (repository.projectsFlow.value.isEmpty()) navigator.popBackStack(HomeRoute, inclusive = false)
+                        else navigator.popBackStack()
+                    },
+                )
+            } else {
+                Column {
+                    StudioHeader(onBack = { navigator.popBackStack() }, title = "Editar projeto")
+                    Text("Projeto indisponível")
+                }
+            }
         }
         composable(TimelineRoute) {
             val model = viewModel { TimelineViewModel(repository) }
@@ -192,9 +268,23 @@ private fun TeamVlogNavigation(
             onDismiss = { showProjects = false },
             onCreate = {
                 showProjects = false
-                navigator.navigate(CreateProjectRoute) { launchSingleTop = true }
+                navigator.navigate("create-project") { launchSingleTop = true }
             },
+            onEdit = ::editProject,
         )
+    }
+}
+
+@Composable
+private fun ScreenOrientation(currentRoute: String?) {
+    val activity = LocalActivity.current
+    DisposableEffect(activity, currentRoute) {
+        activity?.requestedOrientation = if (currentRoute == CameraRoute) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        onDispose {}
     }
 }
 
