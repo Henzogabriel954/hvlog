@@ -22,6 +22,7 @@ import com.teamvlog.app.core.contract.TimestampFormat
 import com.teamvlog.app.core.contract.TimestampStyle
 import com.teamvlog.app.core.contract.TwentyFourHourRing
 import com.teamvlog.app.core.contract.UpdateClipTrimRequest
+import com.teamvlog.app.core.contract.UpdateProjectRequest
 import com.teamvlog.app.core.contract.WidgetPeriod
 import com.teamvlog.app.core.contract.WidgetSnapshot
 import com.teamvlog.app.data.jni.JniResponseParser
@@ -167,6 +168,36 @@ class JniResponseParserTest {
         assertEquals(project.id, widget.activeProjectId)
         assertEquals(project.endsAtMs, widget.projectEndsAtMs)
         roundTrip(widget)
+    }
+
+    @Test
+    fun projectUpdateRequestAndResponseMatchNativeContract() {
+        val request = UpdateProjectRequest("project-1", "72 horas em SP", 72)
+        val payload = roundTrip(request)
+        assertEquals(
+            JniResponseParser.json.parseToJsonElement(
+                """{"projectId":"project-1","name":"72 horas em SP","durationHours":72}""",
+            ),
+            JniResponseParser.json.parseToJsonElement(payload),
+        )
+
+        val updatedProject = JniResponseParser.parse<ProjectRecord>(
+            """{"ok":true,"data":{
+                "id":"project-1","name":"72 horas em SP","durationHours":72,"startsAtMs":$NOW,
+                "endsAtMs":1796483753000,"utcOffsetSeconds":$OFFSET,"clipCount":6,"totalDurationMs":18000,
+                "latestThumbnailPath":"/clips/thumb.jpg","isActive":true,"createdAtMs":$NOW,"updatedAtMs":${NOW + 1000}
+            }}""",
+        )
+        assertEquals(
+            ProjectRecord(
+                id = request.projectId, name = request.name, durationHours = request.durationHours,
+                startsAtMs = NOW, endsAtMs = NOW + 72 * 3_600_000L, utcOffsetSeconds = OFFSET,
+                clipCount = 6, totalDurationMs = 18000, latestThumbnailPath = "/clips/thumb.jpg",
+                isActive = true, createdAtMs = NOW, updatedAtMs = NOW + 1000,
+            ),
+            updatedProject,
+        )
+        roundTrip(updatedProject)
     }
 
     @Test
