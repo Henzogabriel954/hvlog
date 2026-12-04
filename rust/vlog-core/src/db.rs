@@ -11,7 +11,7 @@ use crate::{
     AppSettings, ClipRecord, CoreError, CreateProjectRequest, DeleteClipResult,
     DeleteProjectResult, ExportRecord, ListClipsFilter, MarkNormalizedRequest, PeriodKind,
     ProjectRecord, RecordExportRequest, RegisterClipRequest, SyncStatus, UpdateClipTrimRequest,
-    compute_landscape_crop,
+    UpdateProjectRequest, compute_landscape_crop,
 };
 
 const DB_VERSION: i32 = 2;
@@ -248,6 +248,64 @@ impl VlogEngine {
                 "project",
                 &project.id,
                 "create",
+                &json!({ "project": project }),
+                now,
+            )?;
+        }
+        tx.commit()?;
+        Ok(project)
+    }
+
+    /// Updates project metadata and refreshes the tags of its non-deleted clips.
+    ///
+    /// # Errors
+    /// Returns an error for invalid metadata, a missing or deleted project, or a database failure.
+    pub fn update_project(
+        &mut self,
+        request: &UpdateProjectRequest,
+    ) -> Result<ProjectRecord, CoreError> {
+        let name = request.name.trim();
+        require_text("name", name)?;
+        if !(1..=8760).contains(&request.duration_hours) {
+            return Err(CoreError::InvalidArgument(
+                "durationHours must be between 1 and 8760".into(),
+            ));
+        }
+
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut project = find_project(&tx, &request.project_id)?
+            .ok_or_else(|| project_not_found(&request.project_id))?;
+        let ends_at_ms = project
+            .starts_at_ms
+            .checked_add(i64::from(request.duration_hours) * 3_600_000)
+            .ok_or_else(|| CoreError::InvalidArgument("project end is out of range".into()))?;
+        local_datetime(ends_at_ms, project.utc_offset_seconds)?;
+        let now = Utc::now().timestamp_millis();
+        tx.execute(
+            "UPDATE projects SET name = ?2, duration_hours = ?3, ends_at_ms = ?4,
+             updated_at_ms = ?5 WHERE id = ?1",
+            params![project.id, name, request.duration_hours, ends_at_ms, now],
+        )?;
+        tx.execute(
+            "UPDATE clips SET project_tag = ?2, updated_at_ms = ?3
+             WHERE project_id = ?1 AND deleted_at_ms IS NULL",
+            params![project.id, name, now],
+        )?;
+
+        project.name = name.into();
+        project.duration_hours = request.duration_hours;
+        project.ends_at_ms = ends_at_ms;
+        project.updated_at_ms = now;
+        let settings = read_settings(&tx)?;
+        populate_project_stats(&tx, &mut project, settings.active_project_id.as_deref())?;
+        if settings.cloud_sync_enabled {
+            enqueue_event(
+                &tx,
+                "project",
+                &project.id,
+                "update",
                 &json!({ "project": project }),
                 now,
             )?;
