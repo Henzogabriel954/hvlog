@@ -34,7 +34,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamvlog.app.core.contract.AppSettings
 import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.ui.theme.StudioMuted
-import com.teamvlog.app.ui.theme.TimestampAmber
 import kotlinx.coroutines.launch
 
 internal fun AppSettings.withProfile(firstName: String, lastName: String): AppSettings? {
@@ -80,7 +79,6 @@ fun OnboardingProfileScreen(repository: VlogRepositoryApi, modifier: Modifier = 
             Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("●", color = TimestampAmber, style = MaterialTheme.typography.headlineSmall)
             Text("Bem-vindo ao TeamVlog", style = MaterialTheme.typography.headlineLarge)
             Text("Identifique-se para registrar os vlogs da equipe", color = StudioMuted)
             OutlinedTextField(

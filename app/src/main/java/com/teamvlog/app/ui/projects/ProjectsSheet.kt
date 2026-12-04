@@ -10,7 +10,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,7 +47,12 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProjectsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit, onCreate: () -> Unit) {
+fun ProjectsSheet(
+    repository: VlogRepositoryApi,
+    onDismiss: () -> Unit,
+    onCreate: () -> Unit,
+    onEdit: (ProjectRecord) -> Unit,
+) {
     val projects by repository.projectsFlow.collectAsStateWithLifecycle()
     val active by repository.activeProjectFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -60,7 +67,10 @@ fun ProjectsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit, onCreate
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Projetos", style = MaterialTheme.typography.headlineMedium)
-            Button(onClick = onCreate, modifier = Modifier.fillMaxWidth(), enabled = !busy) { Text("+ Novo Projeto") }
+            Button(onClick = onCreate, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                Text("Novo projeto")
+            }
             if (busy) Text("Atualizando projetos...", color = StudioMuted)
             message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (projects.isEmpty()) Text("Nenhum projeto criado.", color = StudioMuted)
@@ -86,6 +96,7 @@ fun ProjectsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit, onCreate
                                 }
                             }
                         },
+                        onEdit = { onEdit(project) },
                         onDelete = { deleteId = project.id },
                     )
                 }
@@ -94,29 +105,38 @@ fun ProjectsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit, onCreate
     }
 
     projects.firstOrNull { it.id == deleteId }?.let { project ->
-        AlertDialog(
-            onDismissRequest = { deleteId = null },
-            title = { Text("Excluir projeto?") },
-            text = { Text("Deseja excluir o projeto “${project.name}”?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleteId = null
-                    busy = true
-                    message = null
-                    scope.launch {
-                        try {
-                            repository.deleteProject(project.id)
-                                .onSuccess { if (repository.projectsFlow.value.isEmpty()) onDismiss() }
-                                .onFailure { message = "Não foi possível excluir o projeto." }
-                        } finally {
-                            busy = false
-                        }
+        DeleteProjectDialog(
+            project = project,
+            onDismiss = { deleteId = null },
+            onConfirm = {
+                deleteId = null
+                busy = true
+                message = null
+                scope.launch {
+                    try {
+                        repository.deleteProject(project.id)
+                            .onSuccess { if (repository.projectsFlow.value.isEmpty()) onDismiss() }
+                            .onFailure { message = "Não foi possível excluir o projeto." }
+                    } finally {
+                        busy = false
                     }
-                }) { Text("Excluir", color = MaterialTheme.colorScheme.error) }
+                }
             },
-            dismissButton = { TextButton(onClick = { deleteId = null }) { Text("Cancelar") } },
         )
     }
+}
+
+@Composable
+internal fun DeleteProjectDialog(project: ProjectRecord, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Excluir projeto?") },
+        text = { Text("Deseja excluir o projeto “${project.name}”?") },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("Excluir", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }
 
 @Composable
@@ -126,6 +146,7 @@ private fun ProjectCard(
     remaining: Long?,
     enabled: Boolean,
     onSelect: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Surface(
@@ -143,8 +164,11 @@ private fun ProjectCard(
                 if (remaining == null) StudioPill(ProjectCompleteLabel, color = TimestampAmber)
                 else Text("Restam ${remaining}h", color = StudioMuted)
             }
+            IconButton(onClick = onEdit, enabled = enabled) {
+                Icon(Icons.Filled.Edit, contentDescription = "Editar ${project.name}")
+            }
             IconButton(onClick = onDelete, enabled = enabled) {
-                Icon(Icons.Outlined.Delete, contentDescription = "Excluir ${project.name}")
+                Icon(Icons.Filled.Delete, contentDescription = "Excluir ${project.name}")
             }
         }
     }

@@ -12,7 +12,7 @@ internal val ProjectDeadlineFormat = DateTimeFormatter.ofPattern("dd/MM 'às' HH
 internal const val ProjectCompleteLabel = "Concluído · Pronto para montar"
 
 internal fun ProjectRecord.remainingHours(nowMs: Long): Long? {
-    if (nowMs > endsAtMs) return null
+    if (nowMs >= endsAtMs) return null
     val remainingMs = endsAtMs - nowMs
     return (remainingMs + 3_599_999) / 3_600_000
 }

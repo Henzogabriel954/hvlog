@@ -29,6 +29,7 @@ import com.teamvlog.app.core.contract.TeamVlogDependencies
 import com.teamvlog.app.core.contract.TimestampFormat
 import com.teamvlog.app.core.contract.TimestampStyle
 import com.teamvlog.app.core.contract.TwentyFourHourRing
+import com.teamvlog.app.core.contract.UpdateProjectRequest
 import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.core.contract.WidgetSnapshot
 import com.teamvlog.app.ui.camera.CameraViewModel
@@ -131,6 +132,34 @@ class ViewModelsTest {
         assertEquals(project.id, saved.projectId)
         assertEquals(project.name, saved.projectTag)
         assertEquals(listOf("from-other"), model.recentClips.value.map { it.id })
+    }
+
+    @Test
+    fun updateProjectChangesNameAndDeadlineAndKeepsCameraAndTimelineOnSameProject() = runTest(dispatcher) {
+        val original = project("sp", "48 horas em SP").copy(isActive = true)
+        val other = project("centro", "Obra Centro")
+        repository.projectsFlow.value = listOf(original, other)
+        repository.activeProjectFlow.value = original
+        val camera = track(CameraViewModel(repository, dependencies.cameraController) { Now })
+        val timeline = track(TimelineViewModel(repository) { Now })
+        runCurrent()
+
+        val updated = repository.updateProject(UpdateProjectRequest(original.id, "Semana em SP", 168)).getOrThrow()
+        runCurrent()
+
+        assertEquals("Semana em SP", updated.name)
+        assertEquals(168, updated.durationHours)
+        assertEquals(original.startsAtMs + 168 * 3_600_000L, updated.endsAtMs)
+        assertEquals(listOf(updated, other), repository.projectsFlow.value)
+        assertEquals(updated, camera.activeProject.value)
+        assertEquals(updated, timeline.activeProject.value)
+        assertEquals(PeriodKind.Project(original.id, -10_800), timeline.state.value.period)
+
+        camera.captureClip()
+        runCurrent()
+        val recorded = repository.clipsFlow.value.single()
+        assertEquals(original.id, recorded.projectId)
+        assertEquals(updated.name, recorded.projectTag)
     }
 
     @Test
@@ -393,6 +422,7 @@ private class FakeDependencies : TeamVlogDependencies {
 }
 
 private class FakeRepository : VlogRepositoryApi {
+    override val projectsFlow = MutableStateFlow<List<ProjectRecord>>(emptyList())
     override val activeProjectFlow = MutableStateFlow<ProjectRecord?>(null)
     override val clipsFlow = MutableStateFlow<List<ClipRecord>>(emptyList())
     override val settingsFlow = MutableStateFlow(AppSettings())
@@ -403,6 +433,22 @@ private class FakeRepository : VlogRepositoryApi {
     val planRequests = mutableListOf<RenderPlanRequest>()
 
     override suspend fun initialize() = Unit
+
+    override suspend fun updateProject(request: UpdateProjectRequest): Result<ProjectRecord> = runCatching {
+        val projects = projectsFlow.value
+        val original = projects.first { it.id == request.projectId }
+        val updated = original.copy(
+            name = request.name,
+            durationHours = request.durationHours,
+            endsAtMs = original.startsAtMs + request.durationHours * 3_600_000L,
+        )
+        projectsFlow.value = projects.map { if (it.id == updated.id) updated else it }
+        clipsFlow.value = clipsFlow.value.map { clip ->
+            if (clip.projectId == updated.id) clip.copy(projectTag = updated.name) else clip
+        }
+        if (activeProjectFlow.value?.id == updated.id) activeProjectFlow.value = updated
+        updated
+    }
 
     override suspend fun registerAndNormalizeClip(
         rawFile: File,

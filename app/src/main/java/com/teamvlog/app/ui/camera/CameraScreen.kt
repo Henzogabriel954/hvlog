@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,12 +19,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,33 +34,35 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Cameraswitch
-import androidx.compose.material.icons.outlined.FlashOff
-import androidx.compose.material.icons.outlined.FlashOn
-import androidx.compose.material.icons.outlined.GridOff
-import androidx.compose.material.icons.outlined.GridOn
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.GridOff
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -81,6 +86,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
@@ -95,7 +101,6 @@ import com.teamvlog.app.ui.common.ClipThumbnail
 import com.teamvlog.app.ui.common.ClockFormat
 import com.teamvlog.app.ui.common.StudioPill
 import com.teamvlog.app.ui.common.clipCountLabel
-import com.teamvlog.app.ui.projects.ProjectCompleteLabel
 import com.teamvlog.app.ui.projects.remainingHours
 import com.teamvlog.app.ui.theme.CameraDigits
 import com.teamvlog.app.ui.theme.ShutterRed
@@ -106,11 +111,16 @@ import com.teamvlog.app.ui.theme.TimestampAmber
 import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
 
+private const val ViewfinderRatio = 16f / 9f
 private val ViewfinderShape = RoundedCornerShape(20.dp)
+private val LandscapeRailWidth = 124.dp
+private val LandscapeHorizontalSpacing = 12.dp
+private val LandscapeVerticalPadding = 8.dp
 
 @Composable
 fun CameraScreen(
     viewModel: CameraViewModel,
+    onBack: () -> Unit,
     onTimeline: () -> Unit,
     onSettings: () -> Unit,
     onProjects: () -> Unit,
@@ -198,152 +208,231 @@ fun CameraScreen(
         }
     }
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .heightIn(min = maxHeight).padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            CameraHeader(
-                projectLabel = project?.let { "${it.name} · ${clipCountLabel(clips.size)}" }
-                    ?: "Hoje · ${clipCountLabel(todayCount)}",
-                projectStatus = project?.let {
-                    it.remainingHours(now.toInstant().toEpochMilli())?.let { hours -> "Restam ${hours}h" }
-                        ?: ProjectCompleteLabel
-                },
-                onProjects = onProjects,
-                enabled = !busy,
-                onTimeline = onTimeline,
-                onSettings = onSettings,
-            )
-            if (preview == null) {
-                Column(
-                    Modifier.fillMaxWidth().padding(vertical = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Icon(Icons.Outlined.Videocam, null, Modifier.size(38.dp), tint = TimestampAmber)
-                    Text("Ative a câmera", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "Permita o acesso à câmera para enquadrar e gravar seus clipes.",
-                        color = StudioMuted,
-                        textAlign = TextAlign.Center,
-                    )
-                    Button(onClick = {
-                        requestedPermission = true
-                        launcher.launch(Manifest.permission.CAMERA)
-                    }) { Text("Permitir gravação") }
-                    if (requestedPermission) {
-                        TextButton(onClick = ::openPermissionSettings) { Text("Abrir ajustes do aparelho") }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CameraViewfinder(
-                        preview = preview,
-                        grid = grid,
-                        clock = clock,
-                        recording = recording != null,
-                        progress = progress,
-                        onFocus = { position ->
-                            viewModel.controller.focusAt(preview.meteringPointFactory, position.x, position.y)
-                        },
-                    )
-                    if (!micGranted) {
-                        TextButton(
-                            onClick = {
-                                if (requestedMic && activity != null &&
-                                    !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
-                                ) {
-                                    openPermissionSettings()
-                                } else {
-                                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            },
-                            enabled = !busy,
-                            colors = ButtonDefaults.textButtonColors(containerColor = StudioPanel, contentColor = StudioMuted),
-                        ) { Text("Sem áudio · Ativar mic") }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        IconButton(
-                            onClick = viewModel.controller::toggleFlash,
-                            enabled = controls.hasFlashUnit && !busy,
-                        ) {
-                            Icon(
-                                if (controls.flashEnabled) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
-                                if (controls.flashEnabled) "Desligar flash" else "Ligar flash",
-                                tint = if (controls.flashEnabled) TimestampAmber else StudioMuted,
-                            )
-                        }
-                        ChipRow(
-                            controls.availableZoomPresets,
-                            controls.currentZoomRatio,
-                            { "${it.toString().removeSuffix(".0")}x" },
-                            viewModel.controller::setZoomRatio,
-                            Modifier.weight(1f, fill = false),
-                        )
-                        IconButton(
-                            onClick = { viewModel.controller.flipCamera(owner, preview) },
-                            enabled = controls.isBound && !busy,
-                        ) { Icon(Icons.Outlined.Cameraswitch, "Alternar câmera") }
-                        IconButton(onClick = { grid = !grid }) {
-                            Icon(
-                                if (grid) Icons.Outlined.GridOn else Icons.Outlined.GridOff,
-                                if (grid) "Ocultar grade" else "Mostrar grade",
-                                tint = if (grid) TimestampAmber else StudioMuted,
-                            )
-                        }
-                    }
-                }
+    BackHandler(enabled = busy) {}
+    val projectLabel = project?.let { "${it.name} · ${clipCountLabel(it.clipCount)}" }
+        ?: "Hoje · ${clipCountLabel(todayCount)}"
+    val projectStatus = project?.let {
+        it.remainingHours(now.toInstant().toEpochMilli())?.let { hours -> "Restam ${hours}h" } ?: "Concluído"
+    }
+    val status = when {
+        recording != null -> {
+            val remaining = (recording.targetMs - recording.elapsedMs).coerceAtLeast(0)
+            "${(remaining + 999) / 1_000}s"
+        }
+        busy -> "Salvando 16:9..."
+        message != null -> message
+        capture is CaptureState.Error -> "A câmera encontrou um erro."
+        else -> null
+    }
+    val projectPill: @Composable (Modifier) -> Unit = { pillModifier ->
+        CameraProjectPill(projectLabel, projectStatus, onProjects, !busy, pillModifier)
+    }
 
-                Column(
-                    Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    val status = when {
-                        recording != null -> {
-                            val remaining = (recording.targetMs - recording.elapsedMs).coerceAtLeast(0)
-                            "●  ${(remaining + 999) / 1_000}s"
-                        }
-                        busy -> "Salvando 16:9..."
-                        message != null -> message
-                        capture is CaptureState.Error -> "A câmera encontrou um erro."
-                        else -> "Duração do clipe"
-                    }
-                    Text(status.orEmpty(), style = CameraDigits, color = if (busy) TimestampAmber else StudioMuted)
-                    ChipRow((2..5).toList(), duration, { "${it}s" }, viewModel::selectDuration)
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            ClipThumbnail(
-                                latest?.thumbnailPath,
-                                Modifier.width(70.dp).aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = !busy, role = Role.Button, onClick = onTimeline)
-                                    .semantics { contentDescription = "Abrir clipes recentes" },
-                            )
-                            Text("Clipes", style = MaterialTheme.typography.labelSmall, color = StudioMuted)
-                        }
-                        Shutter(
-                            recording = recording != null,
-                            normalizing = busy && recording == null,
-                            progress = progress,
-                            enabled = controls.isBound && (!busy || recording != null),
-                            onClick = viewModel::captureClip,
-                        )
-                        Column(Modifier.width(70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(onClick = onSettings, enabled = !busy) {
-                                Icon(Icons.Outlined.Tune, "Ajustes do período e do widget")
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+        if (preview == null) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                CameraHeader(onBack, onSettings, !busy, projectPill)
+                Icon(Icons.Filled.Videocam, null, Modifier.size(38.dp), tint = TimestampAmber)
+                Text("Ative a câmera", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Permita o acesso à câmera para enquadrar e gravar seus clipes.",
+                    color = StudioMuted,
+                    textAlign = TextAlign.Center,
+                )
+                Button(onClick = {
+                    requestedPermission = true
+                    launcher.launch(Manifest.permission.CAMERA)
+                }) { Text("Permitir gravação") }
+                if (requestedPermission) {
+                    TextButton(onClick = ::openPermissionSettings) { Text("Abrir ajustes do aparelho") }
+                }
+            }
+        } else {
+            val onFocus: (Offset) -> Unit = { position ->
+                viewModel.controller.focusAt(preview.meteringPointFactory, position.x, position.y)
+            }
+            val frame = CameraFrame(grid, clock, recording != null, progress)
+            // Moving this content between layouts keeps the same AndroidView attached to the preview.
+            val viewfinder = remember(preview) {
+                movableContentOf { state: CameraFrame, size: Modifier, focus: (Offset) -> Unit, overlay: @Composable BoxScope.() -> Unit ->
+                    CameraViewfinder(preview, state, size, focus, overlay)
+                }
+            }
+            val flash: @Composable () -> Unit = {
+                IconButton(onClick = viewModel.controller::toggleFlash, enabled = controls.hasFlashUnit && !busy) {
+                    Icon(
+                        if (controls.flashEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                        if (controls.flashEnabled) "Desligar flash" else "Ligar flash",
+                        tint = if (controls.flashEnabled) TimestampAmber else StudioMuted,
+                    )
+                }
+            }
+            val flip: @Composable () -> Unit = {
+                IconButton(onClick = { viewModel.controller.flipCamera(owner, preview) }, enabled = controls.isBound && !busy) {
+                    Icon(Icons.Filled.Cameraswitch, "Alternar câmera")
+                }
+            }
+            val gridToggle: @Composable () -> Unit = {
+                IconButton(onClick = { grid = !grid }) {
+                    Icon(
+                        if (grid) Icons.Filled.GridOn else Icons.Filled.GridOff,
+                        if (grid) "Ocultar grade" else "Mostrar grade",
+                        tint = if (grid) TimestampAmber else StudioMuted,
+                    )
+                }
+            }
+            val zoom: @Composable (Modifier) -> Unit = { zoomModifier ->
+                ChipRow(
+                    controls.availableZoomPresets, controls.currentZoomRatio,
+                    { "${it.toString().removeSuffix(".0")}x" }, viewModel.controller::setZoomRatio, zoomModifier,
+                )
+            }
+            val mic: @Composable () -> Unit = {
+                if (!micGranted) {
+                    TextButton(
+                        onClick = {
+                            if (requestedMic && activity != null &&
+                                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+                            ) {
+                                openPermissionSettings()
+                            } else {
+                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
-                            Text("Ajustes", style = MaterialTheme.typography.labelSmall, color = StudioMuted)
+                        },
+                        enabled = !busy,
+                        colors = ButtonDefaults.textButtonColors(containerColor = StudioPanel, contentColor = StudioMuted),
+                    ) {
+                        Icon(Icons.Filled.MicOff, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isLandscape) "Ativar mic" else "Sem áudio · Ativar mic")
+                    }
+                }
+            }
+            val clipsButton: @Composable (Dp) -> Unit = { width ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    ClipThumbnail(
+                        latest?.thumbnailPath,
+                        Modifier.width(width).aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !busy, role = Role.Button, onClick = onTimeline)
+                            .semantics { contentDescription = "Abrir clipes recentes" },
+                    )
+                    Text("Clipes", style = MaterialTheme.typography.labelSmall, color = StudioMuted)
+                }
+            }
+            val shutter: @Composable (Dp) -> Unit = { size ->
+                Shutter(
+                    recording = recording != null,
+                    normalizing = busy && recording == null,
+                    progress = progress,
+                    enabled = controls.isBound && (!busy || recording != null),
+                    onClick = viewModel::captureClip,
+                    diameter = size,
+                )
+            }
+            val durationChips: @Composable (List<Int>) -> Unit = { seconds ->
+                ChipRow(seconds, duration, { "${it}s" }, viewModel::selectDuration)
+            }
+            val statusText: @Composable (String) -> Unit = { text ->
+                Text(text, style = CameraDigits, color = if (busy) TimestampAmber else StudioMuted, textAlign = TextAlign.Center)
+            }
+
+            if (isLandscape) {
+                val availableWidth = (maxWidth - LandscapeRailWidth - LandscapeHorizontalSpacing * 3)
+                    .coerceAtLeast(0.dp)
+                val availableHeight = (maxHeight - LandscapeVerticalPadding * 2).coerceAtLeast(0.dp)
+                val width = minOf(availableWidth, availableHeight * ViewfinderRatio)
+                Row(
+                    Modifier.fillMaxSize().padding(
+                        horizontal = LandscapeHorizontalSpacing,
+                        vertical = LandscapeVerticalPadding,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(LandscapeHorizontalSpacing),
+                ) {
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        viewfinder(frame, Modifier.width(width).height(width / ViewfinderRatio), onFocus) {
+                            projectPill(Modifier.align(Alignment.BottomStart).padding(9.dp).widthIn(max = width / 2))
+                        }
+                    }
+                    Column(
+                        Modifier.width(LandscapeRailWidth).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            CameraBackButton(onBack, !busy)
+                            flash()
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            flip()
+                            gridToggle()
+                        }
+                        durationChips(listOf(2, 3))
+                        durationChips(listOf(4, 5))
+                        shutter(70.dp)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            clipsButton(62.dp)
+                            IconButton(onClick = onSettings, enabled = !busy) {
+                                Icon(Icons.Filled.Tune, "Ajustes do período e do widget")
+                            }
+                        }
+                        status?.let { statusText(it) }
+                        mic()
+                        zoom(Modifier.fillMaxWidth())
+                    }
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    CameraHeader(onBack, onSettings, !busy, projectPill)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        viewfinder(frame, Modifier.fillMaxWidth().aspectRatio(ViewfinderRatio), onFocus) {}
+                        mic()
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            flash()
+                            zoom(Modifier.weight(1f, fill = false))
+                            flip()
+                            gridToggle()
+                        }
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        statusText(status ?: "Duração do clipe")
+                        durationChips((2..5).toList())
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            clipsButton(70.dp)
+                            shutter(88.dp)
+                            Column(Modifier.width(70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconButton(onClick = onSettings, enabled = !busy) {
+                                    Icon(Icons.Filled.Tune, "Ajustes do período e do widget")
+                                }
+                                Text("Ajustes", style = MaterialTheme.typography.labelSmall, color = StudioMuted)
+                            }
                         }
                     }
                 }
@@ -354,52 +443,62 @@ fun CameraScreen(
 
 @Composable
 private fun CameraHeader(
-    projectLabel: String,
-    projectStatus: String?,
-    onProjects: () -> Unit,
-    enabled: Boolean,
-    onTimeline: () -> Unit,
+    onBack: () -> Unit,
     onSettings: () -> Unit,
+    enabled: Boolean,
+    projectPill: @Composable (Modifier) -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        TextButton(
-            onClick = onProjects,
-            enabled = enabled,
-            modifier = Modifier.weight(1f),
-            colors = ButtonDefaults.textButtonColors(containerColor = StudioPanel, contentColor = MaterialTheme.colorScheme.onSurface),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                Text(projectLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                projectStatus?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TimestampAmber,
-                    )
-                }
-            }
+        CameraBackButton(onBack, enabled)
+        projectPill(Modifier.weight(1f))
+        IconButton(onClick = onSettings, enabled = enabled) {
+            Icon(Icons.Filled.Settings, "Configurações")
         }
-        OutlinedButton(onClick = onTimeline, enabled = enabled) {
-            Text("Montar")
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp))
-        }
-        IconButton(onClick = onSettings, enabled = enabled) { Icon(Icons.Outlined.Settings, "Configurações") }
     }
 }
 
 @Composable
+private fun CameraBackButton(onBack: () -> Unit, enabled: Boolean) {
+    IconButton(onClick = onBack, enabled = enabled) {
+        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar para projetos")
+    }
+}
+
+@Composable
+private fun CameraProjectPill(
+    label: String,
+    status: String?,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        colors = ButtonDefaults.textButtonColors(containerColor = StudioPanel, contentColor = MaterialTheme.colorScheme.onSurface),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Column {
+            Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            status?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = TimestampAmber) }
+        }
+    }
+}
+
+private data class CameraFrame(val grid: Boolean, val clock: String, val recording: Boolean, val progress: Float)
+
+@Composable
 private fun CameraViewfinder(
     preview: PreviewView,
-    grid: Boolean,
-    clock: String,
-    recording: Boolean,
-    progress: Float,
+    frame: CameraFrame,
+    modifier: Modifier,
     onFocus: (Offset) -> Unit,
+    overlay: @Composable BoxScope.() -> Unit,
 ) {
     var focus by remember { mutableStateOf<Offset?>(null) }
     val focusAt by rememberUpdatedState(onFocus)
@@ -410,7 +509,7 @@ private fun CameraViewfinder(
         }
     }
     Box(
-        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(ViewfinderShape)
+        modifier.clip(ViewfinderShape)
             .background(StudioPanel).border(1.dp, StudioBorder, ViewfinderShape),
     ) {
         AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
@@ -422,7 +521,7 @@ private fun CameraViewfinder(
                 }
             },
         ) {
-            if (grid) {
+            if (frame.grid) {
                 for (line in 1..2) {
                     val x = size.width * line / 3
                     val y = size.height * line / 3
@@ -440,7 +539,7 @@ private fun CameraViewfinder(
                     style = Stroke(1.dp.toPx()),
                 )
             }
-            if (recording) {
+            if (frame.recording) {
                 val inset = 1.5.dp.toPx()
                 val outline = Path().apply {
                     addRoundRect(
@@ -454,19 +553,20 @@ private fun CameraViewfinder(
                 drawPath(outline, ShutterRed.copy(alpha = 0.35f), style = Stroke(stroke))
                 val measure = PathMeasure().apply { setPath(outline, true) }
                 val segment = Path()
-                measure.getSegment(0f, measure.length * progress, segment)
+                measure.getSegment(0f, measure.length * frame.progress, segment)
                 drawPath(segment, ShutterRed, style = Stroke(stroke, cap = StrokeCap.Round))
             }
         }
         Box(Modifier.padding(9.dp)) {
             StudioPill(
-                text = if (recording) "●  GRAVANDO 16:9" else "16:9 HORIZONTAL",
-                color = if (recording) ShutterRed else StudioMuted,
+                text = if (frame.recording) "GRAVANDO 16:9" else "16:9 HORIZONTAL",
+                color = if (frame.recording) ShutterRed else StudioMuted,
             )
         }
         Box(Modifier.align(Alignment.BottomEnd).padding(9.dp)) {
-            StudioPill(clock, style = CameraDigits, color = TimestampAmber)
+            StudioPill(frame.clock, style = CameraDigits, color = TimestampAmber)
         }
+        overlay()
     }
 }
 
@@ -477,10 +577,11 @@ private fun Shutter(
     progress: Float,
     enabled: Boolean,
     onClick: () -> Unit,
+    diameter: Dp,
 ) {
     val label = if (recording) "Parar gravação" else "Gravar clipe"
     Box(
-        Modifier.size(88.dp).clip(CircleShape)
+        Modifier.size(diameter).clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -500,7 +601,10 @@ private fun Shutter(
         when {
             normalizing -> CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
             recording -> Box(Modifier.size(28.dp).background(ShutterRed, RoundedCornerShape(6.dp)))
-            else -> Box(Modifier.size(66.dp).background(ShutterRed.copy(alpha = if (enabled) 1f else 0.45f), CircleShape))
+            else -> Box(
+                Modifier.size(diameter * 0.75f)
+                    .background(ShutterRed.copy(alpha = if (enabled) 1f else 0.45f), CircleShape),
+            )
         }
     }
 }

@@ -1,0 +1,223 @@
+package com.teamvlog.app.ui.projects
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.teamvlog.app.core.contract.ProjectRecord
+import com.teamvlog.app.core.contract.VlogRepositoryApi
+import com.teamvlog.app.ui.common.ClipThumbnail
+import com.teamvlog.app.ui.common.StudioPill
+import com.teamvlog.app.ui.common.clipCountLabel
+import com.teamvlog.app.ui.common.durationLabel
+import com.teamvlog.app.ui.theme.StudioBorder
+import com.teamvlog.app.ui.theme.StudioMuted
+import com.teamvlog.app.ui.theme.StudioPanel
+import com.teamvlog.app.ui.theme.StudioWhite
+import com.teamvlog.app.ui.theme.TimestampAmber
+import kotlinx.coroutines.launch
+
+private val ProjectTileShape = RoundedCornerShape(20.dp)
+
+@Composable
+fun ProjectsHomeScreen(
+    repository: VlogRepositoryApi,
+    onCamera: () -> Unit,
+    onTimeline: () -> Unit,
+    onSettings: () -> Unit,
+    onCreate: () -> Unit,
+    onEdit: (ProjectRecord) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val settings by repository.settingsFlow.collectAsStateWithLifecycle()
+    val projects by repository.projectsFlow.collectAsStateWithLifecycle()
+    val active by repository.activeProjectFlow.collectAsStateWithLifecycle()
+    val now by rememberProjectClock()
+    val scope = rememberCoroutineScope()
+    var openingProject by remember { mutableStateOf(false) }
+    var activationFailed by remember { mutableStateOf(false) }
+
+    Column(modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("TeamVlog", style = MaterialTheme.typography.titleLarge)
+                Text(settings.collaboratorName, color = StudioMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(onClick = onTimeline, enabled = !openingProject) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.VideoLibrary, contentDescription = null)
+                    Text("Clipes")
+                }
+            }
+            IconButton(onClick = onSettings, enabled = !openingProject) {
+                Icon(Icons.Filled.Settings, contentDescription = "Ajustes")
+            }
+        }
+        if (activationFailed) {
+            Text(
+                "Não foi possível ativar o projeto.",
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(projects, key = { it.id }) { project ->
+                ProjectTile(
+                    project = project,
+                    active = active?.id == project.id,
+                    remaining = project.remainingHours(now.toInstant().toEpochMilli()),
+                    enabled = !openingProject,
+                    onEdit = { onEdit(project) },
+                    onOpen = {
+                        if (!openingProject) {
+                            openingProject = true
+                            activationFailed = false
+                            scope.launch {
+                                try {
+                                    repository.setActiveProject(project.id)
+                                        .onSuccess { onCamera() }
+                                        .onFailure { activationFailed = true }
+                                } finally {
+                                    openingProject = false
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+            item {
+                Surface(
+                    onClick = onCreate,
+                    enabled = !openingProject,
+                    modifier = Modifier.aspectRatio(1f),
+                    color = StudioPanel,
+                    shape = ProjectTileShape,
+                    border = BorderStroke(1.dp, if (projects.isEmpty()) TimestampAmber else StudioBorder),
+                ) {
+                    Column(
+                        Modifier.padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, tint = TimestampAmber)
+                        Text(
+                            if (projects.isEmpty()) "Criar primeiro projeto" else "Novo projeto",
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectTile(
+    project: ProjectRecord,
+    active: Boolean,
+    remaining: Long?,
+    enabled: Boolean,
+    onEdit: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    Surface(
+        onClick = onOpen,
+        enabled = enabled,
+        modifier = Modifier.aspectRatio(1f),
+        shape = ProjectTileShape,
+        color = StudioPanel,
+        border = BorderStroke(1.dp, if (active) TimestampAmber else StudioBorder),
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            if (!project.latestThumbnailPath.isNullOrBlank()) {
+                ClipThumbnail(project.latestThumbnailPath, Modifier.matchParentSize())
+                Box(Modifier.matchParentSize().background(Color(0xA60B0B0D)))
+            }
+            Column(
+                Modifier.fillMaxSize().padding(start = 10.dp, end = 8.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        project.name,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(onClick = onEdit, enabled = enabled) {
+                        Icon(Icons.Filled.Edit, "Editar projeto", tint = StudioWhite)
+                    }
+                }
+                Column {
+                    val duration = when (project.durationHours) {
+                        168 -> "7 dias"
+                        720 -> "1 mês"
+                        else -> "${project.durationHours}h"
+                    }
+                    StudioPill(duration)
+                    Text(
+                        remaining?.let { "Restam ${it}h" } ?: "Concluído",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StudioWhite,
+                    )
+                }
+                Text(
+                    "${clipCountLabel(project.clipCount)} · ${durationLabel(project.totalDurationMs)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
