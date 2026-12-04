@@ -18,12 +18,25 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+internal val ClipDurationOptions = listOf(2, 3, 4, 5, 10)
+
+internal fun normalizeClipDuration(seconds: Int): Int {
+    val clamped = seconds.coerceIn(ClipDurationOptions.first(), ClipDurationOptions.last())
+    return ClipDurationOptions.minByOrNull { kotlin.math.abs(it - clamped) } ?: 3
+}
+
+internal fun nextClipDuration(current: Int): Int {
+    val normalized = normalizeClipDuration(current)
+    val index = ClipDurationOptions.indexOf(normalized)
+    return ClipDurationOptions[(index + 1) % ClipDurationOptions.size]
+}
+
 class CameraViewModel(
     private val repository: VlogRepositoryApi,
     internal val controller: CameraControllerApi,
     private val now: () -> ZonedDateTime = { ZonedDateTime.now() },
 ) : ViewModel() {
-    private val _duration = MutableStateFlow(repository.settingsFlow.value.defaultDurationSeconds.coerceIn(2, 5))
+    private val _duration = MutableStateFlow(normalizeClipDuration(repository.settingsFlow.value.defaultDurationSeconds))
     val duration = _duration.asStateFlow()
     private val _recentClips = MutableStateFlow<List<ClipRecord>>(emptyList())
     val recentClips = _recentClips.asStateFlow()
@@ -48,7 +61,7 @@ class CameraViewModel(
         viewModelScope.launch {
             repository.settingsFlow.collect { settings ->
                 if (requestedDuration == null) {
-                    _duration.value = settings.defaultDurationSeconds.coerceIn(2, 5)
+                    _duration.value = normalizeClipDuration(settings.defaultDurationSeconds)
                 }
             }
         }
@@ -58,8 +71,9 @@ class CameraViewModel(
                 val result = repository.updateSettings(settings)
                 if (requestedDuration == seconds) {
                     requestedDuration = null
-                    _duration.value = result.getOrDefault(repository.settingsFlow.value)
-                        .defaultDurationSeconds.coerceIn(2, 5)
+                    _duration.value = normalizeClipDuration(
+                        result.getOrDefault(repository.settingsFlow.value).defaultDurationSeconds,
+                    )
                     if (result.isFailure) _message.value = "Não foi possível salvar a duração padrão."
                 }
             }
@@ -92,10 +106,14 @@ class CameraViewModel(
     }
 
     fun selectDuration(seconds: Int) {
-        if (seconds !in 2..5 || seconds == _duration.value) return
+        if (seconds !in ClipDurationOptions || seconds == _duration.value) return
         requestedDuration = seconds
         _duration.value = seconds
         durationChanges.trySend(seconds)
+    }
+
+    fun cycleDuration() {
+        selectDuration(nextClipDuration(_duration.value))
     }
 
     fun captureClip() {

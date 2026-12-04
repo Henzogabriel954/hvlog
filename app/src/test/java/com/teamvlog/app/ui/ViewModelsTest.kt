@@ -33,6 +33,10 @@ import com.teamvlog.app.core.contract.UpdateProjectRequest
 import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.core.contract.WidgetSnapshot
 import com.teamvlog.app.ui.camera.CameraViewModel
+import com.teamvlog.app.ui.camera.ClipDurationOptions
+import com.teamvlog.app.ui.camera.formatZoomLabel
+import com.teamvlog.app.ui.camera.nextZoomPreset
+import com.teamvlog.app.ui.camera.zoomPresetsFor
 import com.teamvlog.app.ui.common.exportRange
 import com.teamvlog.app.ui.editor.CompileEditorViewModel
 import com.teamvlog.app.ui.export.ExportViewModel
@@ -81,24 +85,50 @@ class ViewModelsTest {
     }
 
     @Test
-    fun durationChipsInitializePersistAndDriveTimedCapture() = runTest(dispatcher) {
+    fun durationChipsInitializePersistCycleAndDriveTimedCapture() = runTest(dispatcher) {
         val model = track(CameraViewModel(repository, dependencies.cameraController) { Now })
         runCurrent()
         assertEquals(3, model.duration.value)
 
-        for (seconds in 2..5) {
+        for (seconds in ClipDurationOptions) {
             model.selectDuration(seconds)
             runCurrent()
             assertEquals(seconds, model.duration.value)
             assertEquals(seconds, repository.settingsFlow.value.defaultDurationSeconds)
         }
         model.selectDuration(6)
+        assertEquals(10, model.duration.value)
+
+        // Verify cyclic progression: 10 -> 2 -> 3 -> 4 -> 5 -> 10
+        val expectedCycle = listOf(2, 3, 4, 5, 10)
+        for (expected in expectedCycle) {
+            model.cycleDuration()
+            runCurrent()
+            assertEquals(expected, model.duration.value)
+        }
+
         model.captureClip()
         runCurrent()
-        assertEquals(5, dependencies.cameraController.lastTargetSeconds)
+        assertEquals(10, dependencies.cameraController.lastTargetSeconds)
         assertEquals(1, repository.clipsFlow.value.size)
         assertEquals(1, model.recentClips.value.size)
         assertFalse(model.saving.value)
+    }
+
+    @Test
+    fun zoomCycleProgressesThroughSupportedIntegerPresets() {
+        val presets = zoomPresetsFor(listOf(0.5f, 1f, 2f, 3f), maxZoomRatio = 4f)
+        assertEquals(listOf(1f, 2f, 3f), presets)
+        assertEquals(2f, nextZoomPreset(presets, 1f))
+        assertEquals(3f, nextZoomPreset(presets, 2f))
+        assertEquals(1f, nextZoomPreset(presets, 3f))
+        assertEquals("1x", formatZoomLabel(1f))
+        assertEquals("2x", formatZoomLabel(2f))
+        assertEquals("3x", formatZoomLabel(3f))
+
+        val single = zoomPresetsFor(listOf(1f), maxZoomRatio = 1f)
+        assertEquals(listOf(1f), single)
+        assertEquals(1f, nextZoomPreset(single, 1f))
     }
 
     @Test

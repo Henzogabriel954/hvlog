@@ -33,6 +33,8 @@ import com.teamvlog.app.core.contract.TimestampFormat
 import com.teamvlog.app.core.contract.TimestampStyle
 import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.core.contract.WidgetPeriod
+import com.teamvlog.app.ui.camera.ClipDurationOptions
+import com.teamvlog.app.ui.camera.normalizeClipDuration
 import com.teamvlog.app.ui.common.ChipRow
 import com.teamvlog.app.ui.common.label
 import com.teamvlog.app.ui.onboarding.withProfile
@@ -50,7 +52,7 @@ fun SettingsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit, onProjec
     var firstName by rememberSaveable(settings.collaboratorFirstName) { mutableStateOf(settings.collaboratorFirstName) }
     var lastName by rememberSaveable(settings.collaboratorLastName) { mutableStateOf(settings.collaboratorLastName) }
     var duration by rememberSaveable(settings.defaultDurationSeconds) {
-        mutableStateOf(settings.defaultDurationSeconds.coerceIn(2, 5))
+        mutableStateOf(normalizeClipDuration(settings.defaultDurationSeconds))
     }
     var resolution by rememberSaveable(settings.resolution) { mutableStateOf(settings.resolution) }
     var widgetPeriod by rememberSaveable(settings.widgetPeriod) { mutableStateOf(settings.widgetPeriod) }
@@ -100,7 +102,7 @@ fun SettingsSheet(repository: VlogRepositoryApi, onDismiss: () -> Unit, onProjec
                 Text("Gerenciar projetos")
             }
             SettingsOption("Duração padrão") {
-                ChipRow((2..5).toList(), duration, { "${it}s" }, { duration = it })
+                ChipRow(ClipDurationOptions, duration, { "${it}s" }, { duration = it })
             }
             SettingsOption("Resolução padrão") {
                 ChipRow(ResolutionPreset.entries, resolution, { it.label }, { resolution = it })

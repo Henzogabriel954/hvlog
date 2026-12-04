@@ -387,7 +387,9 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         val zoom = info.zoomState.value
         val minimum = zoom?.minZoomRatio ?: 1f
         val maximum = zoom?.maxZoomRatio ?: 1f
-        val presets = (listOf(minimum, 1f, 2f, 3f).filter { it in minimum..maximum }).distinct()
+        val presets = listOf(1f, 2f, 3f)
+            .filter { it in minimum..maximum }
+            .ifEmpty { listOf(1f.coerceIn(minimum, maximum)) }
         controls.value = CameraControlsState(
             isBound = true,
             isBackCamera = lensFacing == CameraSelector.LENS_FACING_BACK,
@@ -424,4 +426,4 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
 }
 
 internal fun recordingTargetMs(targetDurationSec: Int): Long =
-    targetDurationSec.coerceIn(2, 5) * 1000L
+    targetDurationSec.coerceIn(2, 10) * 1000L

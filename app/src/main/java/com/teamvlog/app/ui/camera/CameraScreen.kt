@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,6 +57,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -96,7 +98,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamvlog.app.core.contract.CaptureState
-import com.teamvlog.app.ui.common.ChipRow
 import com.teamvlog.app.ui.common.ClipThumbnail
 import com.teamvlog.app.ui.common.ClockFormat
 import com.teamvlog.app.ui.common.StudioPill
@@ -256,11 +257,19 @@ fun CameraScreen(
             val onFocus: (Offset) -> Unit = { position ->
                 viewModel.controller.focusAt(preview.meteringPointFactory, position.x, position.y)
             }
-            val frame = CameraFrame(grid, clock, recording != null, progress)
+            val onFlipCamera by rememberUpdatedState {
+                if (controls.isBound && !busy) {
+                    viewModel.controller.flipCamera(owner, preview)
+                }
+            }
+            val zoomPresets = remember(controls.availableZoomPresets, controls.maxZoomRatio) {
+                zoomPresetsFor(controls.availableZoomPresets, controls.maxZoomRatio)
+            }
+            val frame = CameraFrame(grid, clock, recording != null, progress) { onFlipCamera() }
             // Moving this content between layouts keeps the same AndroidView attached to the preview.
             val viewfinder = remember(preview) {
                 movableContentOf { state: CameraFrame, size: Modifier, focus: (Offset) -> Unit, overlay: @Composable BoxScope.() -> Unit ->
-                    CameraViewfinder(preview, state, size, focus, overlay)
+                    CameraViewfinder(preview, state, size, focus, state.onDoubleTap, overlay)
                 }
             }
             val flash: @Composable () -> Unit = {
@@ -273,7 +282,7 @@ fun CameraScreen(
                 }
             }
             val flip: @Composable () -> Unit = {
-                IconButton(onClick = { viewModel.controller.flipCamera(owner, preview) }, enabled = controls.isBound && !busy) {
+                IconButton(onClick = { onFlipCamera() }, enabled = controls.isBound && !busy) {
                     Icon(Icons.Filled.Cameraswitch, "Alternar câmera")
                 }
             }
@@ -286,10 +295,26 @@ fun CameraScreen(
                     )
                 }
             }
-            val zoom: @Composable (Modifier) -> Unit = { zoomModifier ->
-                ChipRow(
-                    controls.availableZoomPresets, controls.currentZoomRatio,
-                    { "${it.toString().removeSuffix(".0")}x" }, viewModel.controller::setZoomRatio, zoomModifier,
+            val zoomButton: @Composable (Modifier) -> Unit = { zoomModifier ->
+                val zoomLabel = formatZoomLabel(controls.currentZoomRatio)
+                CyclePillButton(
+                    text = zoomLabel,
+                    contentDescription = "Zoom $zoomLabel, toque para alternar",
+                    enabled = controls.isBound && !busy && zoomPresets.size > 1,
+                    onClick = {
+                        viewModel.controller.setZoomRatio(nextZoomPreset(zoomPresets, controls.currentZoomRatio))
+                    },
+                    modifier = zoomModifier,
+                )
+            }
+            val durationButton: @Composable (Modifier) -> Unit = { durationModifier ->
+                CyclePillButton(
+                    text = "${duration}s",
+                    contentDescription = "Duração ${duration}s, toque para alternar",
+                    enabled = !busy,
+                    accent = true,
+                    onClick = viewModel::cycleDuration,
+                    modifier = durationModifier,
                 )
             }
             val mic: @Composable () -> Unit = {
@@ -335,11 +360,11 @@ fun CameraScreen(
                     diameter = size,
                 )
             }
-            val durationChips: @Composable (List<Int>) -> Unit = { seconds ->
-                ChipRow(seconds, duration, { "${it}s" }, viewModel::selectDuration)
-            }
             val statusText: @Composable (String) -> Unit = { text ->
                 Text(text, style = CameraDigits, color = if (busy) TimestampAmber else StudioMuted, textAlign = TextAlign.Center)
+            }
+            val emptySpaceDoubleTap = Modifier.pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { onFlipCamera() })
             }
 
             if (isLandscape) {
@@ -348,7 +373,7 @@ fun CameraScreen(
                 val availableHeight = (maxHeight - LandscapeVerticalPadding * 2).coerceAtLeast(0.dp)
                 val width = minOf(availableWidth, availableHeight * ViewfinderRatio)
                 Row(
-                    Modifier.fillMaxSize().padding(
+                    Modifier.fillMaxSize().then(emptySpaceDoubleTap).padding(
                         horizontal = LandscapeHorizontalSpacing,
                         vertical = LandscapeVerticalPadding,
                     ),
@@ -358,14 +383,18 @@ fun CameraScreen(
                         Modifier.weight(1f).fillMaxHeight(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        viewfinder(frame, Modifier.width(width).height(width / ViewfinderRatio), onFocus) {
+                        viewfinder(
+                            frame,
+                            Modifier.width(width).height(width / ViewfinderRatio),
+                            onFocus,
+                        ) {
                             projectPill(Modifier.align(Alignment.BottomStart).padding(9.dp).widthIn(max = width / 2))
                         }
                     }
                     Column(
                         Modifier.width(LandscapeRailWidth).fillMaxHeight().verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                             CameraBackButton(onBack, !busy)
@@ -375,8 +404,14 @@ fun CameraScreen(
                             flip()
                             gridToggle()
                         }
-                        durationChips(listOf(2, 3))
-                        durationChips(listOf(4, 5))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            zoomButton(Modifier)
+                            durationButton(Modifier)
+                        }
                         shutter(70.dp)
                         Row(
                             Modifier.fillMaxWidth(),
@@ -390,18 +425,21 @@ fun CameraScreen(
                         }
                         status?.let { statusText(it) }
                         mic()
-                        zoom(Modifier.fillMaxWidth())
                     }
                 }
             } else {
                 Column(
                     Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                        .heightIn(min = maxHeight).padding(horizontal = 16.dp, vertical = 12.dp),
+                        .heightIn(min = maxHeight).then(emptySpaceDoubleTap).padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     CameraHeader(onBack, onSettings, !busy, projectPill)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        viewfinder(frame, Modifier.fillMaxWidth().aspectRatio(ViewfinderRatio), onFocus) {}
+                        viewfinder(
+                            frame,
+                            Modifier.fillMaxWidth().aspectRatio(ViewfinderRatio),
+                            onFocus,
+                        ) {}
                         mic()
                         Row(
                             Modifier.fillMaxWidth(),
@@ -409,7 +447,7 @@ fun CameraScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             flash()
-                            zoom(Modifier.weight(1f, fill = false))
+                            zoomButton(Modifier)
                             flip()
                             gridToggle()
                         }
@@ -417,11 +455,12 @@ fun CameraScreen(
                     Column(
                         Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         statusText(status ?: "Duração do clipe")
-                        durationChips((2..5).toList())
+                        durationButton(Modifier)
                         Row(
-                            Modifier.fillMaxWidth().padding(top = 8.dp),
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -490,7 +529,57 @@ private fun CameraProjectPill(
     }
 }
 
-private data class CameraFrame(val grid: Boolean, val clock: String, val recording: Boolean, val progress: Float)
+internal fun zoomPresetsFor(availablePresets: List<Float>, maxZoomRatio: Float): List<Float> {
+    val bounded = availablePresets.filter { it in 1f..maxZoomRatio }
+    if (bounded.isNotEmpty()) return bounded
+    return listOf(1f, 2f, 3f).filter { it <= maxZoomRatio }.ifEmpty { listOf(1f) }
+}
+
+internal fun nextZoomPreset(presets: List<Float>, currentZoomRatio: Float): Float {
+    if (presets.isEmpty()) return 1f
+    val activeIndex = presets.indices.minByOrNull { kotlin.math.abs(presets[it] - currentZoomRatio) } ?: 0
+    return presets[(activeIndex + 1) % presets.size]
+}
+
+internal fun formatZoomLabel(ratio: Float): String {
+    val rounded = kotlin.math.round(ratio * 10f) / 10f
+    return if (rounded % 1f == 0f) "${rounded.toInt()}x" else "${rounded}x"
+}
+
+@Composable
+private fun CyclePillButton(
+    text: String,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accent: Boolean = false,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.semantics { this.contentDescription = contentDescription },
+        color = StudioPanel,
+        contentColor = if (accent) TimestampAmber else MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, if (accent && enabled) TimestampAmber.copy(alpha = 0.65f) else StudioBorder),
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            style = CameraDigits,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+private data class CameraFrame(
+    val grid: Boolean,
+    val clock: String,
+    val recording: Boolean,
+    val progress: Float,
+    val onDoubleTap: () -> Unit,
+)
 
 @Composable
 private fun CameraViewfinder(
@@ -498,10 +587,12 @@ private fun CameraViewfinder(
     frame: CameraFrame,
     modifier: Modifier,
     onFocus: (Offset) -> Unit,
+    onDoubleTap: () -> Unit,
     overlay: @Composable BoxScope.() -> Unit,
 ) {
     var focus by remember { mutableStateOf<Offset?>(null) }
     val focusAt by rememberUpdatedState(onFocus)
+    val flipAt by rememberUpdatedState(onDoubleTap)
     LaunchedEffect(focus) {
         if (focus != null) {
             delay(850)
@@ -515,10 +606,13 @@ private fun CameraViewfinder(
         AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
         Canvas(
             Modifier.matchParentSize().pointerInput(Unit) {
-                detectTapGestures { point ->
-                    focusAt(point)
-                    focus = point
-                }
+                detectTapGestures(
+                    onTap = { point ->
+                        focusAt(point)
+                        focus = point
+                    },
+                    onDoubleTap = { flipAt() },
+                )
             },
         ) {
             if (frame.grid) {

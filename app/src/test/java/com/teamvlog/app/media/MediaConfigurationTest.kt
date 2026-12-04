@@ -14,13 +14,14 @@ import org.junit.Test
 
 class MediaConfigurationTest {
     @Test
-    fun captureDurationClampsToTwoThroughFiveSeconds() {
+    fun captureDurationClampsToTwoThroughTenSeconds() {
         assertEquals(2000L, recordingTargetMs(Int.MIN_VALUE))
         assertEquals(2000L, recordingTargetMs(2))
         assertEquals(3000L, recordingTargetMs(3))
         assertEquals(4000L, recordingTargetMs(4))
         assertEquals(5000L, recordingTargetMs(5))
-        assertEquals(5000L, recordingTargetMs(Int.MAX_VALUE))
+        assertEquals(10000L, recordingTargetMs(10))
+        assertEquals(10000L, recordingTargetMs(Int.MAX_VALUE))
     }
 
     @Test
