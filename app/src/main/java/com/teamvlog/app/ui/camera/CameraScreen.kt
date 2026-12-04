@@ -3,6 +3,10 @@ package com.teamvlog.app.ui.camera
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Path as AndroidPath
+import android.graphics.RectF as AndroidRectF
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -10,30 +14,39 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -64,25 +77,37 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.PathMeasure
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -95,6 +120,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamvlog.app.core.contract.CaptureState
@@ -105,18 +131,23 @@ import com.teamvlog.app.ui.common.clipCountLabel
 import com.teamvlog.app.ui.projects.remainingHours
 import com.teamvlog.app.ui.theme.CameraDigits
 import com.teamvlog.app.ui.theme.ShutterRed
+import com.teamvlog.app.ui.theme.StudioBlack
 import com.teamvlog.app.ui.theme.StudioBorder
 import com.teamvlog.app.ui.theme.StudioMuted
 import com.teamvlog.app.ui.theme.StudioPanel
 import com.teamvlog.app.ui.theme.TimestampAmber
 import java.time.ZonedDateTime
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.round
+import kotlin.math.sin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val ViewfinderRatio = 16f / 9f
-private val ViewfinderShape = RoundedCornerShape(20.dp)
-private val LandscapeRailWidth = 124.dp
-private val LandscapeHorizontalSpacing = 12.dp
-private val LandscapeVerticalPadding = 8.dp
+private val ViewfinderCornerRadius = 20.dp
+private val ViewfinderShape = RoundedCornerShape(ViewfinderCornerRadius)
 
 @Composable
 fun CameraScreen(
@@ -193,6 +224,11 @@ fun CameraScreen(
         animationSpec = tween(120),
         label = "Progresso da gravação",
     )
+    val animatedRotationDeg by animateFloatAsState(
+        targetValue = controls.uiRotationDegrees.toFloat(),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+        label = "Giro do quadro da câmera",
+    )
     val preview = if (permissionGranted) {
         remember(context) {
             PreviewView(context).apply {
@@ -229,15 +265,14 @@ fun CameraScreen(
         CameraProjectPill(projectLabel, projectStatus, onProjects, !busy, pillModifier)
     }
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val isLandscape = maxWidth > maxHeight
+    Box(modifier.fillMaxSize()) {
         if (preview == null) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                CameraHeader(onBack, onSettings, !busy, projectPill)
+                CameraHeader(onBack, onSettings, !busy, rotationDeg = 0f, projectPill = projectPill)
                 Icon(Icons.Filled.Videocam, null, Modifier.size(38.dp), tint = TimestampAmber)
                 Text("Ative a câmera", style = MaterialTheme.typography.titleLarge)
                 Text(
@@ -254,219 +289,248 @@ fun CameraScreen(
                 }
             }
         } else {
+            var streamState by remember(preview) {
+                mutableStateOf(preview.previewStreamState.value ?: PreviewView.StreamState.IDLE)
+            }
+            DisposableEffect(preview, owner) {
+                val observer = Observer<PreviewView.StreamState> { state -> streamState = state }
+                preview.previewStreamState.observe(owner, observer)
+                onDispose { preview.previewStreamState.removeObserver(observer) }
+            }
+
+            var flipGeneration by remember { mutableIntStateOf(0) }
+            var flipExpectedBack by remember { mutableStateOf(controls.isBackCamera) }
+            var flipSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
+            var showFlipBlur by remember { mutableStateOf(false) }
+            var flipIconTurns by remember { mutableIntStateOf(0) }
+            val flipBlurAlpha by animateFloatAsState(
+                targetValue = if (showFlipBlur) 1f else 0f,
+                animationSpec = tween(durationMillis = if (showFlipBlur) 90 else 240),
+                label = "Desfoque na troca de câmera",
+            )
+            val flipIconRotation by animateFloatAsState(
+                targetValue = animatedRotationDeg + flipIconTurns * 180f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                label = "Giro do ícone de câmera",
+            )
+            LaunchedEffect(flipGeneration) {
+                if (flipGeneration == 0) return@LaunchedEffect
+                delay(180)
+                withTimeoutOrNull(1_100) {
+                    snapshotFlow {
+                        controls.isBound &&
+                            controls.isBackCamera == flipExpectedBack &&
+                            streamState == PreviewView.StreamState.STREAMING
+                    }.first { it }
+                }
+                showFlipBlur = false
+            }
+            LaunchedEffect(showFlipBlur, flipBlurAlpha) {
+                if (!showFlipBlur && flipBlurAlpha == 0f) {
+                    flipSnapshot = null
+                }
+            }
+
             val onFocus: (Offset) -> Unit = { position ->
                 viewModel.controller.focusAt(preview.meteringPointFactory, position.x, position.y)
             }
             val onFlipCamera by rememberUpdatedState {
-                if (controls.isBound && !busy) {
+                if (controls.isBound && !busy && !showFlipBlur) {
+                    val captured = preview.bitmap?.let { raw ->
+                        val targetW = (raw.width / 10).coerceAtLeast(16)
+                        val targetH = (raw.height / 10).coerceAtLeast(16)
+                        Bitmap.createScaledBitmap(raw, targetW, targetH, true).also { scaled ->
+                            if (scaled !== raw) raw.recycle()
+                        }.asImageBitmap()
+                    }
+                    flipSnapshot = captured
+                    showFlipBlur = captured != null
+                    flipExpectedBack = !controls.isBackCamera
+                    flipIconTurns += 1
+                    flipGeneration += 1
                     viewModel.controller.flipCamera(owner, preview)
                 }
             }
             val zoomPresets = remember(controls.availableZoomPresets, controls.maxZoomRatio) {
                 zoomPresetsFor(controls.availableZoomPresets, controls.maxZoomRatio)
             }
-            val frame = CameraFrame(grid, clock, recording != null, progress) { onFlipCamera() }
-            // Moving this content between layouts keeps the same AndroidView attached to the preview.
-            val viewfinder = remember(preview) {
-                movableContentOf { state: CameraFrame, size: Modifier, focus: (Offset) -> Unit, overlay: @Composable BoxScope.() -> Unit ->
-                    CameraViewfinder(preview, state, size, focus, state.onDoubleTap, overlay)
-                }
-            }
-            val flash: @Composable () -> Unit = {
-                IconButton(onClick = viewModel.controller::toggleFlash, enabled = controls.hasFlashUnit && !busy) {
-                    Icon(
-                        if (controls.flashEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                        if (controls.flashEnabled) "Desligar flash" else "Ligar flash",
-                        tint = if (controls.flashEnabled) TimestampAmber else StudioMuted,
-                    )
-                }
-            }
-            val flip: @Composable () -> Unit = {
-                IconButton(onClick = { onFlipCamera() }, enabled = controls.isBound && !busy) {
-                    Icon(Icons.Filled.Cameraswitch, "Alternar câmera")
-                }
-            }
-            val gridToggle: @Composable () -> Unit = {
-                IconButton(onClick = { grid = !grid }) {
-                    Icon(
-                        if (grid) Icons.Filled.GridOn else Icons.Filled.GridOff,
-                        if (grid) "Ocultar grade" else "Mostrar grade",
-                        tint = if (grid) TimestampAmber else StudioMuted,
-                    )
-                }
-            }
-            val zoomButton: @Composable (Modifier) -> Unit = { zoomModifier ->
-                val zoomLabel = formatZoomLabel(controls.currentZoomRatio)
-                CyclePillButton(
-                    text = zoomLabel,
-                    contentDescription = "Zoom $zoomLabel, toque para alternar",
-                    enabled = controls.isBound && !busy && zoomPresets.size > 1,
-                    onClick = {
-                        viewModel.controller.setZoomRatio(nextZoomPreset(zoomPresets, controls.currentZoomRatio))
-                    },
-                    modifier = zoomModifier,
-                )
-            }
-            val durationButton: @Composable (Modifier) -> Unit = { durationModifier ->
-                CyclePillButton(
-                    text = "${duration}s",
-                    contentDescription = "Duração ${duration}s, toque para alternar",
-                    enabled = !busy,
-                    accent = true,
-                    onClick = viewModel::cycleDuration,
-                    modifier = durationModifier,
-                )
-            }
-            val mic: @Composable () -> Unit = {
-                if (!micGranted) {
-                    TextButton(
-                        onClick = {
-                            if (requestedMic && activity != null &&
-                                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
-                            ) {
-                                openPermissionSettings()
-                            } else {
-                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                        enabled = !busy,
-                        colors = ButtonDefaults.textButtonColors(containerColor = StudioPanel, contentColor = StudioMuted),
-                    ) {
-                        Icon(Icons.Filled.MicOff, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isLandscape) "Ativar mic" else "Sem áudio · Ativar mic")
-                    }
-                }
-            }
-            val clipsButton: @Composable (Dp) -> Unit = { width ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    ClipThumbnail(
-                        latest?.thumbnailPath,
-                        Modifier.width(width).aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = !busy, role = Role.Button, onClick = onTimeline)
-                            .semantics { contentDescription = "Abrir clipes recentes" },
-                    )
-                    Text("Clipes", style = MaterialTheme.typography.labelSmall, color = StudioMuted)
-                }
-            }
-            val shutter: @Composable (Dp) -> Unit = { size ->
-                Shutter(
-                    recording = recording != null,
-                    normalizing = busy && recording == null,
-                    progress = progress,
-                    enabled = controls.isBound && (!busy || recording != null),
-                    onClick = viewModel::captureClip,
-                    diameter = size,
-                )
-            }
-            val statusText: @Composable (String) -> Unit = { text ->
-                Text(text, style = CameraDigits, color = if (busy) TimestampAmber else StudioMuted, textAlign = TextAlign.Center)
-            }
+            val targetZoom = if (controls.isBound) controls.targetZoomRatio else controls.currentZoomRatio
+            val frame = CameraFrame(
+                grid = grid,
+                clock = clock,
+                recording = recording != null,
+                progress = progress,
+                rotationDeg = animatedRotationDeg,
+            )
             val emptySpaceDoubleTap = Modifier.pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { onFlipCamera() })
             }
 
-            if (isLandscape) {
-                val availableWidth = (maxWidth - LandscapeRailWidth - LandscapeHorizontalSpacing * 3)
-                    .coerceAtLeast(0.dp)
-                val availableHeight = (maxHeight - LandscapeVerticalPadding * 2).coerceAtLeast(0.dp)
-                val width = minOf(availableWidth, availableHeight * ViewfinderRatio)
-                Row(
-                    Modifier.fillMaxSize().then(emptySpaceDoubleTap).padding(
-                        horizontal = LandscapeHorizontalSpacing,
-                        vertical = LandscapeVerticalPadding,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(LandscapeHorizontalSpacing),
+            Column(
+                Modifier.fillMaxSize().then(emptySpaceDoubleTap).padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                CameraHeader(onBack, onSettings, !busy, animatedRotationDeg, projectPill)
+
+                BoxWithConstraints(
+                    Modifier.weight(1f).fillMaxWidth().padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
+                    val frameW = computeRotatedFrameWidth(
+                        maxWidth.value,
+                        maxHeight.value,
+                        animatedRotationDeg,
+                        ViewfinderRatio,
+                    ).dp
+                    val frameH = frameW / ViewfinderRatio
+                    val rad = Math.toRadians(animatedRotationDeg.toDouble())
+                    val cosA = abs(cos(rad)).toFloat()
+                    val sinA = abs(sin(rad)).toFloat()
+                    val bboxW = frameW * cosA + frameH * sinA
+                    val bboxH = frameW * sinA + frameH * cosA
+                    val pvW = maxOf(bboxW, bboxH / ViewfinderRatio)
+                    val pvH = pvW * ViewfinderRatio
+
+                    RotatingCameraViewfinder(
+                        preview = preview,
+                        frame = frame,
+                        frameWidth = frameW,
+                        frameHeight = frameH,
+                        previewWidth = pvW,
+                        previewHeight = pvH,
+                        flipSnapshot = flipSnapshot,
+                        flipBlurAlpha = flipBlurAlpha,
+                        onFocus = onFocus,
+                        onDoubleTap = { onFlipCamera() },
+                    )
+                }
+
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!micGranted) {
+                        TextButton(
+                            onClick = {
+                                if (requestedMic && activity != null &&
+                                    !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+                                ) {
+                                    openPermissionSettings()
+                                } else {
+                                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.textButtonColors(containerColor = StudioPanel, contentColor = StudioMuted),
+                        ) {
+                            Icon(Icons.Filled.MicOff, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sem áudio · Ativar mic")
+                        }
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        IconButton(onClick = viewModel.controller::toggleFlash, enabled = controls.hasFlashUnit && !busy) {
+                            Icon(
+                                if (controls.flashEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                                if (controls.flashEnabled) "Desligar flash" else "Ligar flash",
+                                modifier = Modifier.graphicsLayer { rotationZ = animatedRotationDeg },
+                                tint = if (controls.flashEnabled) TimestampAmber else StudioMuted,
+                            )
+                        }
+                        val zoomLabel = formatZoomLabel(targetZoom)
+                        CyclePillButton(
+                            text = zoomLabel,
+                            contentDescription = "Zoom $zoomLabel, toque para alternar",
+                            enabled = controls.isBound && !busy && zoomPresets.size > 1,
+                            onClick = {
+                                viewModel.controller.setZoomRatio(nextZoomPreset(zoomPresets, targetZoom))
+                            },
+                            modifier = Modifier.graphicsLayer { rotationZ = animatedRotationDeg },
+                        )
+                        IconButton(onClick = { onFlipCamera() }, enabled = controls.isBound && !busy && !showFlipBlur) {
+                            Icon(
+                                Icons.Filled.Cameraswitch,
+                                "Alternar câmera",
+                                modifier = Modifier.graphicsLayer { rotationZ = flipIconRotation },
+                            )
+                        }
+                        IconButton(onClick = { grid = !grid }) {
+                            Icon(
+                                if (grid) Icons.Filled.GridOn else Icons.Filled.GridOff,
+                                if (grid) "Ocultar grade" else "Mostrar grade",
+                                modifier = Modifier.graphicsLayer { rotationZ = animatedRotationDeg },
+                                tint = if (grid) TimestampAmber else StudioMuted,
+                            )
+                        }
+                    }
+
+                    Text(
+                        status ?: "Duração do clipe",
+                        style = CameraDigits,
+                        color = if (busy) TimestampAmber else StudioMuted,
+                        textAlign = TextAlign.Center,
+                    )
+
                     Box(
-                        Modifier.weight(1f).fillMaxHeight(),
+                        Modifier.sizeIn(minWidth = 60.dp, minHeight = 56.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        viewfinder(
-                            frame,
-                            Modifier.width(width).height(width / ViewfinderRatio),
-                            onFocus,
-                        ) {
-                            projectPill(Modifier.align(Alignment.BottomStart).padding(9.dp).widthIn(max = width / 2))
-                        }
+                        CyclePillButton(
+                            text = "${duration}s",
+                            contentDescription = "Duração ${duration}s, toque para alternar",
+                            enabled = !busy,
+                            accent = true,
+                            onClick = viewModel::cycleDuration,
+                            modifier = Modifier.graphicsLayer { rotationZ = animatedRotationDeg },
+                        )
                     }
-                    Column(
-                        Modifier.width(LandscapeRailWidth).fillMaxHeight().verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            CameraBackButton(onBack, !busy)
-                            flash()
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            flip()
-                            gridToggle()
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Box(
+                            Modifier.size(72.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            zoomButton(Modifier)
-                            durationButton(Modifier)
-                        }
-                        shutter(70.dp)
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            clipsButton(62.dp)
-                            IconButton(onClick = onSettings, enabled = !busy) {
-                                Icon(Icons.Filled.Tune, "Ajustes do período e do widget")
+                            Column(
+                                Modifier.graphicsLayer { rotationZ = animatedRotationDeg },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                ClipThumbnail(
+                                    latest?.thumbnailPath,
+                                    Modifier.width(68.dp).aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !busy, role = Role.Button, onClick = onTimeline)
+                                        .semantics { contentDescription = "Abrir clipes recentes" },
+                                )
+                                Text("Clipes", style = MaterialTheme.typography.labelSmall, color = StudioMuted)
                             }
                         }
-                        status?.let { statusText(it) }
-                        mic()
-                    }
-                }
-            } else {
-                Column(
-                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                        .heightIn(min = maxHeight).then(emptySpaceDoubleTap).padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    CameraHeader(onBack, onSettings, !busy, projectPill)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        viewfinder(
-                            frame,
-                            Modifier.fillMaxWidth().aspectRatio(ViewfinderRatio),
-                            onFocus,
-                        ) {}
-                        mic()
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+
+                        Shutter(
+                            recording = recording != null,
+                            normalizing = busy && recording == null,
+                            progress = progress,
+                            enabled = controls.isBound && (!busy || recording != null),
+                            onClick = viewModel::captureClip,
+                            diameter = 82.dp,
+                        )
+
+                        Box(
+                            Modifier.size(72.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            flash()
-                            zoomButton(Modifier)
-                            flip()
-                            gridToggle()
-                        }
-                    }
-                    Column(
-                        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        statusText(status ?: "Duração do clipe")
-                        durationButton(Modifier)
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            clipsButton(70.dp)
-                            shutter(88.dp)
-                            Column(Modifier.width(70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(
+                                Modifier.graphicsLayer { rotationZ = animatedRotationDeg },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
                                 IconButton(onClick = onSettings, enabled = !busy) {
                                     Icon(Icons.Filled.Tune, "Ajustes do período e do widget")
                                 }
@@ -485,6 +549,7 @@ private fun CameraHeader(
     onBack: () -> Unit,
     onSettings: () -> Unit,
     enabled: Boolean,
+    rotationDeg: Float,
     projectPill: @Composable (Modifier) -> Unit,
 ) {
     Row(
@@ -492,18 +557,21 @@ private fun CameraHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        CameraBackButton(onBack, enabled)
+        IconButton(onClick = onBack, enabled = enabled) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                "Voltar para projetos",
+                modifier = Modifier.graphicsLayer { rotationZ = rotationDeg },
+            )
+        }
         projectPill(Modifier.weight(1f))
         IconButton(onClick = onSettings, enabled = enabled) {
-            Icon(Icons.Filled.Settings, "Configurações")
+            Icon(
+                Icons.Filled.Settings,
+                "Configurações",
+                modifier = Modifier.graphicsLayer { rotationZ = rotationDeg },
+            )
         }
-    }
-}
-
-@Composable
-private fun CameraBackButton(onBack: () -> Unit, enabled: Boolean) {
-    IconButton(onClick = onBack, enabled = enabled) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar para projetos")
     }
 }
 
@@ -537,13 +605,28 @@ internal fun zoomPresetsFor(availablePresets: List<Float>, maxZoomRatio: Float):
 
 internal fun nextZoomPreset(presets: List<Float>, currentZoomRatio: Float): Float {
     if (presets.isEmpty()) return 1f
-    val activeIndex = presets.indices.minByOrNull { kotlin.math.abs(presets[it] - currentZoomRatio) } ?: 0
+    val activeIndex = presets.indices.minByOrNull { abs(presets[it] - currentZoomRatio) } ?: 0
     return presets[(activeIndex + 1) % presets.size]
 }
 
 internal fun formatZoomLabel(ratio: Float): String {
-    val rounded = kotlin.math.round(ratio * 10f) / 10f
+    val rounded = round(ratio * 10f) / 10f
     return if (rounded % 1f == 0f) "${rounded.toInt()}x" else "${rounded}x"
+}
+
+internal fun computeRotatedFrameWidth(
+    stageWidth: Float,
+    stageHeight: Float,
+    rotationDegrees: Float,
+    aspectRatio: Float = ViewfinderRatio,
+): Float {
+    if (stageWidth <= 0f || stageHeight <= 0f) return 0f
+    val rad = Math.toRadians(rotationDegrees.toDouble())
+    val cosA = abs(cos(rad)).toFloat()
+    val sinA = abs(sin(rad)).toFloat()
+    val maxByWidth = stageWidth / (cosA + sinA / aspectRatio)
+    val maxByHeight = stageHeight / (sinA + cosA / aspectRatio)
+    return minOf(maxByWidth, maxByHeight).coerceAtLeast(0f)
 }
 
 @Composable
@@ -555,21 +638,40 @@ private fun CyclePillButton(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
 ) {
+    val borderColor by animateColorAsState(
+        targetValue = if (accent && enabled) TimestampAmber.copy(alpha = 0.65f) else StudioBorder,
+        animationSpec = tween(180),
+        label = "Borda da pílula",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (accent) TimestampAmber else MaterialTheme.colorScheme.onSurface,
+        animationSpec = tween(180),
+        label = "Cor da pílula",
+    )
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.semantics { this.contentDescription = contentDescription },
         color = StudioPanel,
-        contentColor = if (accent) TimestampAmber else MaterialTheme.colorScheme.onSurface,
+        contentColor = contentColor,
         shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, if (accent && enabled) TimestampAmber.copy(alpha = 0.65f) else StudioBorder),
+        border = BorderStroke(1.dp, borderColor),
     ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            style = CameraDigits,
-            textAlign = TextAlign.Center,
-        )
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = {
+                (slideInVertically(tween(160)) { it / 2 } + fadeIn(tween(160)))
+                    .togetherWith(slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(140)))
+            },
+            label = "Rótulo da pílula",
+        ) { currentText ->
+            Text(
+                text = currentText,
+                modifier = Modifier.widthIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                style = CameraDigits,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -578,51 +680,93 @@ private data class CameraFrame(
     val clock: String,
     val recording: Boolean,
     val progress: Float,
-    val onDoubleTap: () -> Unit,
+    val rotationDeg: Float,
 )
 
 @Composable
-private fun CameraViewfinder(
+private fun RotatingCameraViewfinder(
     preview: PreviewView,
     frame: CameraFrame,
-    modifier: Modifier,
+    frameWidth: Dp,
+    frameHeight: Dp,
+    previewWidth: Dp,
+    previewHeight: Dp,
+    flipSnapshot: ImageBitmap?,
+    flipBlurAlpha: Float,
     onFocus: (Offset) -> Unit,
     onDoubleTap: () -> Unit,
-    overlay: @Composable BoxScope.() -> Unit,
 ) {
     var focus by remember { mutableStateOf<Offset?>(null) }
     val focusAt by rememberUpdatedState(onFocus)
     val flipAt by rememberUpdatedState(onDoubleTap)
+    val density = LocalDensity.current
+    val currentRot by rememberUpdatedState(frame.rotationDeg)
+    val currentFrameWPx by rememberUpdatedState(with(density) { frameWidth.toPx() })
+    val currentPvWPx by rememberUpdatedState(with(density) { previewWidth.toPx() })
+    val currentPvHPx by rememberUpdatedState(with(density) { previewHeight.toPx() })
+
     LaunchedEffect(focus) {
         if (focus != null) {
             delay(850)
             focus = null
         }
     }
+
     Box(
-        modifier.clip(ViewfinderShape)
-            .background(StudioPanel).border(1.dp, StudioBorder, ViewfinderShape),
+        Modifier.fillMaxSize().clipToBounds(),
+        contentAlignment = Alignment.Center,
     ) {
-        AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+        AndroidView(
+            factory = { preview },
+            modifier = Modifier.requiredSize(previewWidth, previewHeight),
+        )
+        if (flipSnapshot != null && flipBlurAlpha > 0.005f) {
+            FlipBlurOverlay(
+                snapshot = flipSnapshot,
+                alpha = flipBlurAlpha,
+                modifier = Modifier.requiredSize(previewWidth, previewHeight),
+            )
+        }
         Canvas(
-            Modifier.matchParentSize().pointerInput(Unit) {
+            Modifier.fillMaxSize().pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { point ->
-                        focusAt(point)
-                        focus = point
+                        val dx = point.x - size.width / 2f
+                        val dy = point.y - size.height / 2f
+                        val rad = Math.toRadians(-currentRot.toDouble())
+                        val localX = dx * cos(rad).toFloat() - dy * sin(rad).toFloat()
+                        val localY = dx * sin(rad).toFloat() + dy * cos(rad).toFloat()
+                        val fw = currentFrameWPx
+                        val fh = fw / ViewfinderRatio
+                        if (abs(localX) <= fw / 2f && abs(localY) <= fh / 2f) {
+                            val pvX = point.x - (size.width - currentPvWPx) / 2f
+                            val pvY = point.y - (size.height - currentPvHPx) / 2f
+                            focusAt(Offset(pvX, pvY))
+                            focus = point
+                        }
                     },
                     onDoubleTap = { flipAt() },
                 )
             },
         ) {
-            if (frame.grid) {
-                for (line in 1..2) {
-                    val x = size.width * line / 3
-                    val y = size.height * line / 3
-                    drawLine(Color.White.copy(alpha = 0.42f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
-                    drawLine(Color.White.copy(alpha = 0.42f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val fw = frameWidth.toPx()
+            val fh = frameHeight.toPx()
+            val cornerPx = ViewfinderCornerRadius.toPx()
+            val androidFramePath = AndroidPath().apply {
+                addRoundRect(
+                    AndroidRectF(cx - fw / 2f, cy - fh / 2f, cx + fw / 2f, cy + fh / 2f),
+                    cornerPx,
+                    cornerPx,
+                    AndroidPath.Direction.CW,
+                )
+                if (frame.rotationDeg != 0f) {
+                    val matrix = AndroidMatrix().apply { postRotate(frame.rotationDeg, cx, cy) }
+                    transform(matrix)
                 }
             }
+            val framePath = androidFramePath.asComposePath()
             focus?.let { point ->
                 val radius = 18.dp.toPx()
                 drawRoundRect(
@@ -633,34 +777,74 @@ private fun CameraViewfinder(
                     style = Stroke(1.dp.toPx()),
                 )
             }
+            val maskPath = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(-4f, -4f, size.width + 4f, size.height + 4f))
+                addPath(framePath)
+            }
+            drawPath(maskPath, StudioBlack)
+            drawPath(framePath, StudioBorder, style = Stroke(1.dp.toPx()))
             if (frame.recording) {
-                val inset = 1.5.dp.toPx()
-                val outline = Path().apply {
-                    addRoundRect(
-                        androidx.compose.ui.geometry.RoundRect(
-                            androidx.compose.ui.geometry.Rect(inset, inset, size.width - inset, size.height - inset),
-                            CornerRadius(19.dp.toPx()),
-                        ),
-                    )
-                }
                 val stroke = 3.dp.toPx()
-                drawPath(outline, ShutterRed.copy(alpha = 0.35f), style = Stroke(stroke))
-                val measure = PathMeasure().apply { setPath(outline, true) }
+                drawPath(framePath, ShutterRed.copy(alpha = 0.35f), style = Stroke(stroke))
+                val measure = PathMeasure().apply { setPath(framePath, true) }
                 val segment = Path()
                 measure.getSegment(0f, measure.length * frame.progress, segment)
                 drawPath(segment, ShutterRed, style = Stroke(stroke, cap = StrokeCap.Round))
             }
         }
-        Box(Modifier.padding(9.dp)) {
-            StudioPill(
-                text = if (frame.recording) "GRAVANDO 16:9" else "16:9 HORIZONTAL",
-                color = if (frame.recording) ShutterRed else StudioMuted,
-            )
+        Box(
+            Modifier
+                .requiredSize(frameWidth, frameHeight)
+                .graphicsLayer { rotationZ = frame.rotationDeg }
+                .clip(ViewfinderShape),
+        ) {
+            if (frame.grid) {
+                Canvas(Modifier.fillMaxSize()) {
+                    for (line in 1..2) {
+                        val x = size.width * line / 3
+                        val y = size.height * line / 3
+                        drawLine(Color.White.copy(alpha = 0.42f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                        drawLine(Color.White.copy(alpha = 0.42f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+                    }
+                }
+            }
+            Box(Modifier.padding(9.dp)) {
+                StudioPill(
+                    text = if (frame.recording) "GRAVANDO 16:9" else "16:9 HORIZONTAL",
+                    color = if (frame.recording) ShutterRed else StudioMuted,
+                )
+            }
+            Box(Modifier.align(Alignment.BottomEnd).padding(9.dp)) {
+                StudioPill(frame.clock, style = CameraDigits, color = TimestampAmber)
+            }
         }
-        Box(Modifier.align(Alignment.BottomEnd).padding(9.dp)) {
-            StudioPill(frame.clock, style = CameraDigits, color = TimestampAmber)
-        }
-        overlay()
+    }
+}
+
+@Composable
+private fun FlipBlurOverlay(
+    snapshot: ImageBitmap,
+    alpha: Float,
+    modifier: Modifier = Modifier,
+) {
+    val scale = 1f + 0.05f * alpha
+    Box(
+        modifier.graphicsLayer {
+            this.alpha = alpha
+            scaleX = scale
+            scaleY = scale
+        },
+    ) {
+        Image(
+            bitmap = snapshot,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .matchParentSize()
+                .blur(20.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded),
+        )
+        Box(Modifier.matchParentSize().background(StudioBlack.copy(alpha = 0.25f)))
     }
 }
 
@@ -674,6 +858,21 @@ private fun Shutter(
     diameter: Dp,
 ) {
     val label = if (recording) "Parar gravação" else "Gravar clipe"
+    val innerSize by animateDpAsState(
+        targetValue = if (recording) 28.dp else diameter * 0.75f,
+        animationSpec = tween(200),
+        label = "Tamanho do obturador",
+    )
+    val innerCorner by animateDpAsState(
+        targetValue = if (recording) 6.dp else diameter * 0.375f,
+        animationSpec = tween(200),
+        label = "Arredondamento do obturador",
+    )
+    val innerColor by animateColorAsState(
+        targetValue = ShutterRed.copy(alpha = if (enabled || recording) 1f else 0.45f),
+        animationSpec = tween(160),
+        label = "Cor do obturador",
+    )
     Box(
         Modifier.size(diameter).clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -692,13 +891,10 @@ private fun Shutter(
                 )
             }
         }
-        when {
-            normalizing -> CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
-            recording -> Box(Modifier.size(28.dp).background(ShutterRed, RoundedCornerShape(6.dp)))
-            else -> Box(
-                Modifier.size(diameter * 0.75f)
-                    .background(ShutterRed.copy(alpha = if (enabled) 1f else 0.45f), CircleShape),
-            )
+        if (normalizing) {
+            CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
+        } else {
+            Box(Modifier.size(innerSize).background(innerColor, RoundedCornerShape(innerCorner)))
         }
     }
 }

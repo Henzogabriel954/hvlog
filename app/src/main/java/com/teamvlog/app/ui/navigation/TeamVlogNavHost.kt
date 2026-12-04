@@ -3,6 +3,13 @@ package com.teamvlog.app.ui.navigation
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +34,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.teamvlog.app.core.contract.PeriodKind
@@ -75,7 +81,7 @@ fun TeamVlogNavHost(
     val needsProfile = !settings.profileCompleted ||
         settings.collaboratorFirstName.isBlank() || settings.collaboratorLastName.isBlank()
 
-    if (!initialized || needsProfile) ScreenOrientation(currentRoute = null)
+    ScreenOrientation()
 
     TeamVlogTheme {
         Surface(modifier.fillMaxSize(), color = StudioBlack) {
@@ -110,7 +116,6 @@ private fun TeamVlogNavigation(
 ) {
     val navigator = rememberNavController()
     val repository = dependencies.repository
-    val backStackEntry by navigator.currentBackStackEntryAsState()
     val exportModel = viewModel { ExportViewModel(repository, dependencies.mediaPipeline) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showProjects by rememberSaveable { mutableStateOf(false) }
@@ -135,8 +140,6 @@ private fun TeamVlogNavigation(
         navigator.navigate("edit-project/${Uri.encode(project.id)}") { launchSingleTop = true }
     }
 
-    ScreenOrientation(backStackEntry?.destination?.route)
-
     LaunchedEffect(quickRecordNonce, openQuickRecord) {
         navigator.currentBackStackEntryFlow.first()
         if (quickRecordNonce > 0 || openQuickRecord) {
@@ -153,6 +156,10 @@ private fun TeamVlogNavigation(
         navController = navigator,
         startDestination = HomeRoute,
         modifier = modifier,
+        enterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 14 } },
+        exitTransition = { fadeOut(tween(180)) + scaleOut(tween(220), targetScale = 0.97f) },
+        popEnterTransition = { fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.97f) },
+        popExitTransition = { fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { it / 14 } },
     ) {
         composable(HomeRoute) {
             ProjectsHomeScreen(
@@ -276,14 +283,10 @@ private fun TeamVlogNavigation(
 }
 
 @Composable
-private fun ScreenOrientation(currentRoute: String?) {
+private fun ScreenOrientation() {
     val activity = LocalActivity.current
-    DisposableEffect(activity, currentRoute) {
-        activity?.requestedOrientation = if (currentRoute == CameraRoute) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
+    DisposableEffect(activity) {
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         onDispose {}
     }
 }

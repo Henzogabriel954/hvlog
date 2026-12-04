@@ -50,6 +50,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.pow
 
 class CameraCaptureController(context: Context) : CameraControllerApi {
     private val context = context.applicationContext
@@ -72,6 +74,9 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
     private var lensFacing = CameraSelector.LENS_FACING_BACK
     private var activeCapture: ActiveCapture? = null
     private var deviceRotation: Int? = null
+    private var currentUiRotationDegrees: Int = 0
+    private var zoomJob: Job? = null
+    private var requestedTargetZoom: Float? = null
     private val zoomObserver = Observer<ZoomState> { updateControls() }
     private val torchObserver = Observer<Int> { updateControls() }
     private val lifecycleObserver = object : DefaultLifecycleObserver {
@@ -82,6 +87,8 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         override fun onStop(owner: LifecycleOwner) {
             orientationListener.disable()
             deviceRotation = null
+            currentUiRotationDegrees = 0
+            updateControls()
         }
 
         override fun onDestroy(owner: LifecycleOwner) {
@@ -98,19 +105,22 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
             if (display.displayId != displayId) return
             val rotation = display.rotation
             preview?.targetRotation = rotation
-            if (activeCapture == null) videoCapture?.targetRotation = rotation
+            if (activeCapture == null) videoCapture?.targetRotation = deviceRotation ?: rotation
         }
     }
 
     // The recorder prefers physical orientation even when the display is locked.
     private val orientationListener = object : OrientationEventListener(this.context) {
         override fun onOrientationChanged(orientation: Int) {
-            deviceRotation = when (orientation) {
-                ORIENTATION_UNKNOWN -> return
-                in 45..134 -> Surface.ROTATION_270
-                in 135..224 -> Surface.ROTATION_180
-                in 225..314 -> Surface.ROTATION_90
-                else -> Surface.ROTATION_0
+            val updated = computeDeviceRotationWithHysteresis(orientation, deviceRotation)
+            deviceRotation = updated
+            if (activeCapture == null) {
+                videoCapture?.targetRotation = updated ?: (previewView?.display?.rotation ?: Surface.ROTATION_0)
+                val newUi = uiRotationDegreesFor(updated, currentUiRotationDegrees)
+                if (newUi != currentUiRotationDegrees) {
+                    currentUiRotationDegrees = newUi
+                    updateControls()
+                }
             }
         }
     }
@@ -146,7 +156,9 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                     val recorder = Recorder.Builder().setQualitySelector(
                         QualitySelector.from(Quality.FHD, FallbackStrategy.higherQualityOrLowerThan(Quality.SD)),
                     ).build()
-                    val newVideo = VideoCapture.withOutput(recorder).apply { targetRotation = rotation }
+                    val newVideo = VideoCapture.withOutput(recorder).apply {
+                        targetRotation = deviceRotation ?: rotation
+                    }
                     val bound = cameraProvider.bindToLifecycle(lifecycleOwner, selector, newPreview, newVideo)
                     provider = cameraProvider
                     preview = newPreview
@@ -156,12 +168,21 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                     this.lifecycleOwner = lifecycleOwner
                     displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
                     lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                        orientationListener.canDetectOrientation()
+                    ) {
+                        orientationListener.enable()
+                    }
                     bound.cameraInfo.zoomState.observe(lifecycleOwner, zoomObserver)
                     bound.cameraInfo.torchState.observe(lifecycleOwner, torchObserver)
+                    zoomJob?.cancel()
+                    zoomJob = null
+                    requestedTargetZoom = null
+                    currentUiRotationDegrees = uiRotationDegreesFor(deviceRotation, currentUiRotationDegrees)
                     updateControls()
                     capture.value = CaptureState.Idle
                 } catch (failure: Exception) {
-                    releaseUseCases()
+                    releaseUseCases(resetOrientation = true)
                     reportError(failure)
                 }
             }
@@ -172,7 +193,7 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         scope.launch {
             bindingGeneration++
             cancelActiveCapture()
-            releaseUseCases()
+            releaseUseCases(resetOrientation = true)
             capture.value = CaptureState.Idle
         }
     }
@@ -259,6 +280,7 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                 }
                 if (event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED) {
                     activeCapture = null
+                    syncUiRotationAfterCapture()
                     session.file.delete()
                     reportError(event.cause ?: IllegalStateException("Recording failed (${event.error})"), onError)
                     return
@@ -280,6 +302,7 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                         session.file.delete()
                         if (activeCapture === session) {
                             activeCapture = null
+                            syncUiRotationAfterCapture()
                             reportError(failure, onError)
                         }
                         return@launch
@@ -287,6 +310,7 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                     if (activeCapture === session) {
                         activeCapture = null
                         capture.value = CaptureState.Idle
+                        syncUiRotationAfterCapture()
                         onClipSaved(raw)
                     } else {
                         session.file.delete()
@@ -306,6 +330,7 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
     override fun cancelRecording() {
         scope.launch {
             cancelActiveCapture()
+            syncUiRotationAfterCapture()
             capture.value = CaptureState.Idle
         }
     }
@@ -329,8 +354,31 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         scope.launch {
             val bound = camera ?: return@launch
             val zoom = bound.cameraInfo.zoomState.value ?: return@launch
-            if (ratio.isFinite()) {
-                bound.cameraControl.setZoomRatio(ratio.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
+            if (!ratio.isFinite()) return@launch
+            val clampedTarget = ratio.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio)
+            zoomJob?.cancel()
+            requestedTargetZoom = clampedTarget
+            updateControls()
+            val startRatio = (bound.cameraInfo.zoomState.value?.zoomRatio ?: controls.value.currentZoomRatio)
+                .coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio)
+            if (abs(clampedTarget - startRatio) < 0.01f) {
+                bound.cameraControl.setZoomRatio(clampedTarget)
+                return@launch
+            }
+            zoomJob = scope.launch {
+                val durationMs = 300L
+                val startedAt = SystemClock.elapsedRealtime()
+                while (isActive) {
+                    val elapsed = SystemClock.elapsedRealtime() - startedAt
+                    val fraction = (elapsed.toFloat() / durationMs).coerceIn(0f, 1f)
+                    val activeCamera = camera ?: break
+                    val activeZoom = activeCamera.cameraInfo.zoomState.value ?: zoom
+                    val stepRatio = interpolateZoomRatio(startRatio, clampedTarget, fraction)
+                        .coerceIn(activeZoom.minZoomRatio, activeZoom.maxZoomRatio)
+                    activeCamera.cameraControl.setZoomRatio(stepRatio)
+                    if (fraction >= 1f) break
+                    delay(16L)
+                }
             }
         }
     }
@@ -365,10 +413,16 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         }
     }
 
-    private fun releaseUseCases() {
+    private fun releaseUseCases(resetOrientation: Boolean = false) {
+        zoomJob?.cancel()
+        zoomJob = null
+        requestedTargetZoom = null
         if (previewView != null) displayManager.unregisterDisplayListener(displayListener)
         orientationListener.disable()
-        deviceRotation = null
+        if (resetOrientation) {
+            deviceRotation = null
+            currentUiRotationDegrees = 0
+        }
         lifecycleOwner?.lifecycle?.removeObserver(lifecycleObserver)
         lifecycleOwner = null
         camera?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
@@ -379,7 +433,20 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         preview = null
         videoCapture = null
         previewView = null
-        controls.value = CameraControlsState(isBackCamera = lensFacing == CameraSelector.LENS_FACING_BACK)
+        controls.value = CameraControlsState(
+            isBackCamera = lensFacing == CameraSelector.LENS_FACING_BACK,
+            uiRotationDegrees = currentUiRotationDegrees,
+        )
+    }
+
+    private fun syncUiRotationAfterCapture() {
+        val displayRotation = previewView?.display?.rotation ?: Surface.ROTATION_0
+        videoCapture?.targetRotation = deviceRotation ?: displayRotation
+        val updated = uiRotationDegreesFor(deviceRotation, currentUiRotationDegrees)
+        if (updated != currentUiRotationDegrees) {
+            currentUiRotationDegrees = updated
+            updateControls()
+        }
     }
 
     private fun updateControls() {
@@ -387,6 +454,8 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         val zoom = info.zoomState.value
         val minimum = zoom?.minZoomRatio ?: 1f
         val maximum = zoom?.maxZoomRatio ?: 1f
+        val liveZoom = zoom?.zoomRatio ?: 1f
+        val targetZoom = (requestedTargetZoom ?: liveZoom).coerceIn(minimum, maximum)
         val presets = listOf(1f, 2f, 3f)
             .filter { it in minimum..maximum }
             .ifEmpty { listOf(1f.coerceIn(minimum, maximum)) }
@@ -395,10 +464,12 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
             isBackCamera = lensFacing == CameraSelector.LENS_FACING_BACK,
             flashEnabled = info.torchState.value == TorchState.ON,
             hasFlashUnit = info.hasFlashUnit(),
-            currentZoomRatio = zoom?.zoomRatio ?: 1f,
+            currentZoomRatio = liveZoom,
+            targetZoomRatio = targetZoom,
             minZoomRatio = minimum,
             maxZoomRatio = maximum,
             availableZoomPresets = presets,
+            uiRotationDegrees = currentUiRotationDegrees,
         )
     }
 
@@ -427,3 +498,47 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
 
 internal fun recordingTargetMs(targetDurationSec: Int): Long =
     targetDurationSec.coerceIn(2, 10) * 1000L
+
+internal fun computeDeviceRotationWithHysteresis(
+    orientationDegrees: Int,
+    currentRotation: Int?,
+    hysteresisDegrees: Int = 15,
+): Int? {
+    if (orientationDegrees == OrientationEventListener.ORIENTATION_UNKNOWN) return currentRotation
+    val normalized = ((orientationDegrees % 360) + 360) % 360
+    val currentCenter = when (currentRotation) {
+        Surface.ROTATION_0 -> 0
+        Surface.ROTATION_270 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_90 -> 270
+        else -> null
+    }
+    if (currentCenter != null && angularDistance(normalized, currentCenter) <= 45 + hysteresisDegrees) {
+        return currentRotation
+    }
+    return when (normalized) {
+        in 45..134 -> Surface.ROTATION_270
+        in 135..224 -> Surface.ROTATION_180
+        in 225..314 -> Surface.ROTATION_90
+        else -> Surface.ROTATION_0
+    }
+}
+
+private fun angularDistance(a: Int, b: Int): Int {
+    val diff = abs(a - b)
+    return minOf(diff, 360 - diff)
+}
+
+internal fun uiRotationDegreesFor(deviceRotation: Int?, previousUiDegrees: Int = 0): Int = when (deviceRotation) {
+    Surface.ROTATION_0 -> 0
+    Surface.ROTATION_90 -> 90
+    Surface.ROTATION_270 -> -90
+    else -> previousUiDegrees
+}
+
+internal fun interpolateZoomRatio(start: Float, target: Float, fraction: Float): Float {
+    val t = fraction.coerceIn(0f, 1f)
+    if (t >= 1f || start <= 0f || target <= 0f || abs(target - start) < 0.001f) return target
+    val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+    return (start.toDouble() * (target.toDouble() / start.toDouble()).pow(eased.toDouble())).toFloat()
+}

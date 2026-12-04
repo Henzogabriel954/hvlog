@@ -1,10 +1,15 @@
 package com.teamvlog.app.ui
 
+import android.view.OrientationEventListener
+import android.view.Surface
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.teamvlog.app.camera.computeDeviceRotationWithHysteresis
+import com.teamvlog.app.camera.interpolateZoomRatio
+import com.teamvlog.app.camera.uiRotationDegreesFor
 import com.teamvlog.app.core.contract.AppSettings
 import com.teamvlog.app.core.contract.CameraControllerApi
 import com.teamvlog.app.core.contract.CameraControlsState
@@ -34,9 +39,13 @@ import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.core.contract.WidgetSnapshot
 import com.teamvlog.app.ui.camera.CameraViewModel
 import com.teamvlog.app.ui.camera.ClipDurationOptions
+import com.teamvlog.app.ui.camera.computeRotatedFrameWidth
 import com.teamvlog.app.ui.camera.formatZoomLabel
 import com.teamvlog.app.ui.camera.nextZoomPreset
 import com.teamvlog.app.ui.camera.zoomPresetsFor
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import com.teamvlog.app.ui.common.exportRange
 import com.teamvlog.app.ui.editor.CompileEditorViewModel
 import com.teamvlog.app.ui.export.ExportViewModel
@@ -129,6 +138,76 @@ class ViewModelsTest {
         val single = zoomPresetsFor(listOf(1f), maxZoomRatio = 1f)
         assertEquals(listOf(1f), single)
         assertEquals(1f, nextZoomPreset(single, 1f))
+    }
+
+    @Test
+    fun orientationHysteresisKeepsAngleNearBoundariesAndMapsUiRotation() {
+        assertNull(computeDeviceRotationWithHysteresis(OrientationEventListener.ORIENTATION_UNKNOWN, null))
+        assertEquals(Surface.ROTATION_0, computeDeviceRotationWithHysteresis(0, null))
+        assertEquals(Surface.ROTATION_270, computeDeviceRotationWithHysteresis(90, null))
+        assertEquals(Surface.ROTATION_90, computeDeviceRotationWithHysteresis(270, null))
+
+        // Inside +-60deg deadband from ROTATION_0 (including near 45deg/315deg) stays locked at ROTATION_0.
+        assertEquals(Surface.ROTATION_0, computeDeviceRotationWithHysteresis(50, Surface.ROTATION_0))
+        assertEquals(Surface.ROTATION_0, computeDeviceRotationWithHysteresis(310, Surface.ROTATION_0))
+        // Crossing outside the hysteresis band switches cleanly.
+        assertEquals(Surface.ROTATION_270, computeDeviceRotationWithHysteresis(65, Surface.ROTATION_0))
+        assertEquals(Surface.ROTATION_90, computeDeviceRotationWithHysteresis(295, Surface.ROTATION_0))
+        // While already rotated to ROTATION_90 (center 270deg), 220deg stays locked until <210deg.
+        assertEquals(Surface.ROTATION_90, computeDeviceRotationWithHysteresis(220, Surface.ROTATION_90))
+        assertEquals(Surface.ROTATION_180, computeDeviceRotationWithHysteresis(200, Surface.ROTATION_90))
+
+        assertEquals(0, uiRotationDegreesFor(Surface.ROTATION_0))
+        assertEquals(90, uiRotationDegreesFor(Surface.ROTATION_90))
+        assertEquals(-90, uiRotationDegreesFor(Surface.ROTATION_270))
+        assertEquals(90, uiRotationDegreesFor(Surface.ROTATION_180, previousUiDegrees = 90))
+        assertEquals(-90, uiRotationDegreesFor(null, previousUiDegrees = -90))
+    }
+
+    @Test
+    fun zoomInterpolationRampsMonotonicallyWithCubicEaseOut() {
+        assertEquals(1f, interpolateZoomRatio(1f, 2f, 0f), 0.0001f)
+        assertEquals(2f, interpolateZoomRatio(1f, 2f, 1f), 0.0001f)
+        val upSamples = listOf(0f, 0.2f, 0.5f, 0.8f, 1f).map { interpolateZoomRatio(1f, 2f, it) }
+        assertTrue(upSamples.zipWithNext().all { (a, b) -> b > a })
+        // Cubic ease-out at t=0.5f is 0.875 of the geometric range (> linear geometric midpoint sqrt(2)).
+        assertTrue(upSamples[2] > 1.414f)
+
+        val twoToThree = listOf(0f, 0.3f, 0.7f, 1f).map { interpolateZoomRatio(2f, 3f, it) }
+        assertTrue(twoToThree.zipWithNext().all { (a, b) -> b > a })
+        assertEquals(3f, twoToThree.last(), 0.0001f)
+
+        val downSamples = listOf(0f, 0.25f, 0.5f, 0.75f, 1f).map { interpolateZoomRatio(3f, 1f, it) }
+        assertTrue(downSamples.zipWithNext().all { (a, b) -> b < a })
+        assertEquals(3f, downSamples.first(), 0.0001f)
+        assertEquals(1f, downSamples.last(), 0.0001f)
+    }
+
+    @Test
+    fun rotatedViewfinderWidthExpandsInLandscapeAndFitsDiagonalBounds() {
+        val stageW = 360f
+        val stageH = 540f
+        val ratio = 16f / 9f
+        val portraitW = computeRotatedFrameWidth(stageW, stageH, 0f, ratio)
+        val landscapePosW = computeRotatedFrameWidth(stageW, stageH, 90f, ratio)
+        val landscapeNegW = computeRotatedFrameWidth(stageW, stageH, -90f, ratio)
+
+        assertEquals(360f, portraitW, 0.01f)
+        assertEquals(540f, landscapePosW, 0.01f)
+        assertEquals(540f, landscapeNegW, 0.01f)
+        assertTrue(landscapePosW > portraitW)
+
+        for (deg in listOf(-90f, -45f, 0f, 15f, 30f, 45f, 60f, 75f, 90f)) {
+            val fw = computeRotatedFrameWidth(stageW, stageH, deg, ratio)
+            val fh = fw / ratio
+            val rad = Math.toRadians(deg.toDouble())
+            val cosA = abs(cos(rad)).toFloat()
+            val sinA = abs(sin(rad)).toFloat()
+            val bboxW = fw * cosA + fh * sinA
+            val bboxH = fw * sinA + fh * cosA
+            assertTrue("bboxW=$bboxW exceeded stageW=$stageW at $deg", bboxW <= stageW + 0.05f)
+            assertTrue("bboxH=$bboxH exceeded stageH=$stageH at $deg", bboxH <= stageH + 0.05f)
+        }
     }
 
     @Test

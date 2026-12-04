@@ -362,9 +362,11 @@ data class CameraControlsState(
     val flashEnabled: Boolean = false,
     val hasFlashUnit: Boolean = false,
     val currentZoomRatio: Float = 1.0f,
+    val targetZoomRatio: Float = 1.0f,
     val minZoomRatio: Float = 1.0f,
     val maxZoomRatio: Float = 4.0f,
     val availableZoomPresets: List<Float> = listOf(1.0f, 2.0f),
+    val uiRotationDegrees: Int = 0,
 )
 
 sealed interface CompileProgress {
