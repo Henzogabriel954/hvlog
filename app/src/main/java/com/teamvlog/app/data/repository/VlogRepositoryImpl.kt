@@ -19,6 +19,7 @@ import com.teamvlog.app.core.contract.ResolutionPreset
 import com.teamvlog.app.core.contract.SyncSummary
 import com.teamvlog.app.core.contract.TwentyFourHourRing
 import com.teamvlog.app.core.contract.UpdateClipTrimRequest
+import com.teamvlog.app.core.contract.UpdateProjectRequest
 import com.teamvlog.app.core.contract.VlogRepositoryApi
 import com.teamvlog.app.core.contract.WidgetSnapshot
 import com.teamvlog.app.data.jni.JniResponseParser.encode
@@ -156,6 +157,12 @@ class VlogRepositoryImpl(
     override suspend fun createProject(request: CreateProjectRequest): Result<ProjectRecord> = resultOfChange {
         val project = parse<ProjectRecord>(VlogCoreBridge.nativeCreateProject(encode(request)))
         refreshAfterWrite { refreshProjectViews(reloadSettings = true) }
+        project
+    }
+
+    override suspend fun updateProject(request: UpdateProjectRequest): Result<ProjectRecord> = resultOfChange {
+        val project = parse<ProjectRecord>(VlogCoreBridge.nativeUpdateProject(encode(request)))
+        refreshAfterWrite { refreshProjectViews() }
         project
     }
 

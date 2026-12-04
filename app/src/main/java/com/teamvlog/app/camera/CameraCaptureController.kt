@@ -3,6 +3,9 @@ package com.teamvlog.app.camera
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.OrientationEventListener
 import android.view.Surface
@@ -50,6 +53,7 @@ import kotlinx.coroutines.withContext
 
 class CameraCaptureController(context: Context) : CameraControllerApi {
     private val context = context.applicationContext
+    private val displayManager = this.context.getSystemService(DisplayManager::class.java)
     private val mainExecutor = ContextCompat.getMainExecutor(this.context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val capture = MutableStateFlow<CaptureState>(CaptureState.Idle)
@@ -85,8 +89,20 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         }
     }
 
-    // The preview stays aligned to the display even in the portrait-locked activity.
-    // The recorder uses the physical orientation so landscape recordings retain their correct rotation.
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        override fun onDisplayChanged(displayId: Int) {
+            val display = previewView?.display ?: return
+            if (display.displayId != displayId) return
+            val rotation = display.rotation
+            preview?.targetRotation = rotation
+            if (activeCapture == null) videoCapture?.targetRotation = rotation
+        }
+    }
+
+    // The recorder prefers physical orientation even when the display is locked.
     private val orientationListener = object : OrientationEventListener(this.context) {
         override fun onOrientationChanged(orientation: Int) {
             deviceRotation = when (orientation) {
@@ -138,6 +154,7 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                     previewView = view
                     camera = bound
                     this.lifecycleOwner = lifecycleOwner
+                    displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
                     lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
                     bound.cameraInfo.zoomState.observe(lifecycleOwner, zoomObserver)
                     bound.cameraInfo.torchState.observe(lifecycleOwner, torchObserver)
@@ -349,6 +366,7 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
     }
 
     private fun releaseUseCases() {
+        if (previewView != null) displayManager.unregisterDisplayListener(displayListener)
         orientationListener.disable()
         deviceRotation = null
         lifecycleOwner?.lifecycle?.removeObserver(lifecycleObserver)
