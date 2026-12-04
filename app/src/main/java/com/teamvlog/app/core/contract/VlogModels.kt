@@ -146,6 +146,13 @@ data class CreateProjectRequest(
 )
 
 @Serializable
+data class UpdateProjectRequest(
+    val projectId: String,
+    val name: String,
+    val durationHours: Int,
+)
+
+@Serializable
 data class ClipRecord(
     val id: String,
     val collaboratorId: String,

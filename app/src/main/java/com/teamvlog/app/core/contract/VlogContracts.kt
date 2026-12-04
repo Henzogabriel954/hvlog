@@ -73,6 +73,9 @@ interface VlogRepositoryApi {
     suspend fun createProject(request: CreateProjectRequest): Result<ProjectRecord> =
         Result.failure(UnsupportedOperationException("createProject not implemented"))
 
+    suspend fun updateProject(request: UpdateProjectRequest): Result<ProjectRecord> =
+        Result.failure(UnsupportedOperationException("updateProject not implemented"))
+
     suspend fun listProjects(): Result<List<ProjectRecord>> =
         Result.success(emptyList())
 

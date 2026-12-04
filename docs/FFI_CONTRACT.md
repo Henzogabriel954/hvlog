@@ -80,8 +80,8 @@ All coordinates are normalized `0.0..=1.0` in upright display space (`rotation =
   "updatedAtMs": 1796224553000
 }
 ```
-- `durationHours` accepts `1..=8760` (e.g., `24`, `48`, `168` = 7 days, `720` = 30 days, or custom hours).
-- `endsAtMs = startsAtMs + durationHours * 3_600_000`.
+- `CreateProjectRequest`: `{ name, durationHours, startsAtMs, utcOffsetSeconds }`
+- `UpdateProjectRequest`: `{ projectId, name, durationHours }` (`durationHours` 1..=8760).
 
 ### `ClipRecord`
 ```json
@@ -173,6 +173,7 @@ Plus 4 new v2 JNI methods:
 | Kotlin Signature | Input JSON | Output `data` Payload |
 | :--- | :--- | :--- |
 | `external fun nativeCreateProject(payloadJson: String): String` | `CreateProjectRequest` `{name, durationHours, startsAtMs, utcOffsetSeconds}` | `ProjectRecord` (automatically sets `settings.activeProjectId` to created project) |
+| `external fun nativeUpdateProject(payloadJson: String): String` | `UpdateProjectRequest` `{projectId, name, durationHours}` | `ProjectRecord` (recomputes `endsAtMs = startsAtMs + durationHours * 3_600_000` and syncs `clips.project_tag`) |
 | `external fun nativeListProjects(): String` | N/A | `List<ProjectRecord>` (ordered `createdAtMs DESC`) |
 | `external fun nativeSetActiveProject(projectId: String): String` | N/A (projectId string) | `ProjectRecord` |
 | `external fun nativeDeleteProject(projectId: String): String` | N/A (projectId string) | `{"deleted":Boolean,"projectId":String}` |
