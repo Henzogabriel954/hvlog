@@ -228,6 +228,14 @@ jni_entry! {
 }
 
 jni_entry! {
+    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeUpdateProject(
+        payload: JString<'_>
+    ) |env| {
+        with_engine(|engine| engine.update_project(&read_json(env, &payload)?))
+    }
+}
+
+jni_entry! {
     Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeListProjects() |_env| {
         with_engine(|engine| engine.list_projects())
     }

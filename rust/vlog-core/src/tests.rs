@@ -394,6 +394,175 @@ fn creates_activates_and_deletes_projects_with_newest_first_fallback() {
 }
 
 #[test]
+fn updates_project_metadata_and_tags_with_live_clip_stats() {
+    let mut engine = VlogEngine::open(":memory:", "device").unwrap();
+    let at = ms("2026-12-02T08:40:00-03:00");
+    let project = engine
+        .create_project(&project_request("Original", 24, at))
+        .unwrap();
+    let clip = record(&mut engine, source(at, BRAZIL_OFFSET));
+    let deleted_clip = record(&mut engine, source(at + 1, BRAZIL_OFFSET));
+    engine.delete_clip(&deleted_clip.id).unwrap();
+    let pending_clip = engine.register_clip(source(at + 2, BRAZIL_OFFSET)).unwrap();
+    let other_project = engine
+        .create_project(&project_request("Other", 24, at))
+        .unwrap();
+    let other_clip = record(&mut engine, source(at, BRAZIL_OFFSET));
+    let request = UpdateProjectRequest {
+        project_id: project.id.clone(),
+        name: "  Renamed  ".into(),
+        duration_hours: 720,
+    };
+
+    let updated = engine.update_project(&request).unwrap();
+
+    assert_eq!(updated.name, "Renamed");
+    assert_eq!(updated.duration_hours, 720);
+    assert_eq!(updated.starts_at_ms, project.starts_at_ms);
+    assert_eq!(updated.ends_at_ms, project.starts_at_ms + 720 * 3_600_000);
+    assert_eq!(updated.utc_offset_seconds, project.utc_offset_seconds);
+    assert_eq!(updated.created_at_ms, project.created_at_ms);
+    assert!(!updated.is_active);
+    assert_eq!(updated.clip_count, 1);
+    assert_eq!(updated.total_duration_ms, clip.trim_end_ms - clip.trim_start_ms);
+    assert_eq!(updated.latest_thumbnail_path, clip.thumbnail_path);
+    assert_eq!(engine.list_projects().unwrap()[1], updated);
+    assert_eq!(
+        engine.get_settings().unwrap().active_project_id,
+        Some(other_project.id)
+    );
+    assert_eq!(engine.build_sync_batch_manifest(10).unwrap().events, []);
+
+    for (original, renamed) in [
+        (clip, true),
+        (pending_clip, true),
+        (deleted_clip, false),
+        (other_clip, false),
+    ] {
+        let (tag, updated_at_ms): (Option<String>, i64) = engine
+            .db
+            .query_row(
+                "SELECT project_tag, updated_at_ms FROM clips WHERE id = ?1",
+                [&original.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        if renamed {
+            assert_eq!(tag.as_deref(), Some("Renamed"));
+            assert_eq!(updated_at_ms, updated.updated_at_ms);
+        } else {
+            assert_eq!(tag, original.project_tag);
+        }
+    }
+}
+
+#[test]
+fn rejects_invalid_project_updates_and_missing_or_deleted_projects() {
+    let mut engine = VlogEngine::open(":memory:", "device").unwrap();
+    let at = ms("2026-12-02T08:40:00-03:00");
+    let project = engine
+        .create_project(&project_request("Original", 24, at))
+        .unwrap();
+    for (name, duration_hours) in [(" \t ", 24), ("Short", 0), ("Long", 8761)] {
+        let request = UpdateProjectRequest {
+            project_id: project.id.clone(),
+            name: name.into(),
+            duration_hours,
+        };
+        assert_eq!(
+            engine.update_project(&request).unwrap_err().code(),
+            "INVALID_ARGUMENT"
+        );
+    }
+    assert_eq!(engine.list_projects().unwrap(), std::slice::from_ref(&project));
+    engine.delete_project(&project.id).unwrap();
+    for project_id in ["missing".into(), project.id] {
+        let request = UpdateProjectRequest {
+            project_id,
+            name: "Renamed".into(),
+            duration_hours: 720,
+        };
+        assert_eq!(engine.update_project(&request).unwrap_err().code(), "NOT_FOUND");
+    }
+    assert_eq!(engine.list_projects().unwrap(), []);
+}
+
+#[test]
+fn rejects_project_updates_with_an_unrepresentable_end() {
+    let mut engine = VlogEngine::open(":memory:", "device").unwrap();
+    let project = engine
+        .create_project(&CreateProjectRequest {
+            name: "Near the limit".into(),
+            duration_hours: 1,
+            starts_at_ms: DateTime::<Utc>::MAX_UTC.timestamp_millis() - 3_600_000,
+            utc_offset_seconds: 0,
+        })
+        .unwrap();
+    let request = UpdateProjectRequest {
+        project_id: project.id.clone(),
+        name: "Renamed".into(),
+        duration_hours: 2,
+    };
+
+    assert_eq!(
+        engine.update_project(&request).unwrap_err().code(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(engine.list_projects().unwrap(), [project]);
+}
+
+#[test]
+fn enqueues_cloud_project_updates_and_rolls_back_when_enqueue_fails() {
+    let mut engine = VlogEngine::open(":memory:", "device").unwrap();
+    let at = ms("2026-12-02T08:40:00-03:00");
+    let project = engine
+        .create_project(&project_request("Original", 24, at))
+        .unwrap();
+    let clip = record(&mut engine, source(at, BRAZIL_OFFSET));
+    let original = engine.list_projects().unwrap().remove(0);
+    engine
+        .update_settings(AppSettings {
+            cloud_sync_enabled: true,
+            ..engine.get_settings().unwrap()
+        })
+        .unwrap();
+    engine
+        .db
+        .execute_batch(
+            "CREATE TRIGGER reject_project_update BEFORE INSERT ON sync_outbox
+             BEGIN SELECT RAISE(ABORT, 'outbox rejected'); END;",
+        )
+        .unwrap();
+    let request: UpdateProjectRequest = serde_json::from_value(json!({
+        "projectId": project.id,
+        "name": "Renamed",
+        "durationHours": 720
+    }))
+    .unwrap();
+
+    assert_eq!(
+        engine.update_project(&request).unwrap_err().code(),
+        "DATABASE_ERROR"
+    );
+    assert_eq!(engine.list_projects().unwrap(), [original]);
+    assert_eq!(
+        engine.list_clips(&clip_filter(project_period(&project))).unwrap(),
+        [clip]
+    );
+    assert_eq!(engine.build_sync_batch_manifest(10).unwrap().events, []);
+
+    engine.db.execute("DROP TRIGGER reject_project_update", []).unwrap();
+    let updated = engine.update_project(&request).unwrap();
+    let events = engine.build_sync_batch_manifest(10).unwrap().events;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].entity_type, "project");
+    assert_eq!(events[0].entity_id, updated.id);
+    assert_eq!(events[0].operation, "update");
+    let payload: Value = serde_json::from_str(&events[0].payload_json).unwrap();
+    assert_eq!(payload, json!({ "project": updated }));
+}
+
+#[test]
 fn project_period_and_project_filter_use_membership_and_chronological_order() {
     let mut engine = VlogEngine::open(":memory:", "device").unwrap();
     let at = ms("2026-12-02T08:40:00-03:00");

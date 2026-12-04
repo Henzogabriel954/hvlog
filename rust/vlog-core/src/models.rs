@@ -113,6 +113,14 @@ pub struct CreateProjectRequest {
     pub utc_offset_seconds: i32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProjectRequest {
+    pub project_id: String,
+    pub name: String,
+    pub duration_hours: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipRecord {
