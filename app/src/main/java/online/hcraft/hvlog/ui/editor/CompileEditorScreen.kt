@@ -60,6 +60,7 @@ import online.hcraft.hvlog.core.contract.RenderPlan
 import online.hcraft.hvlog.core.contract.ResolutionPreset
 import online.hcraft.hvlog.core.contract.TimestampFormat
 import online.hcraft.hvlog.core.contract.TimestampStyle
+import online.hcraft.hvlog.media.DeviceVideoCapabilities
 import online.hcraft.hvlog.ui.common.ChipRow
 import online.hcraft.hvlog.ui.common.ClipThumbnail
 import online.hcraft.hvlog.ui.common.StudioHeader
@@ -206,7 +207,9 @@ fun CompileEditorScreen(
                 })
             }
             EditorOption("Resolução") {
-                ChipRow(ResolutionPreset.entries.reversed(), request.resolution, { it.label }, { resolution ->
+                val presets = remember(context) { DeviceVideoCapabilities.supportedPresets(context).reversed() }
+                val selected = DeviceVideoCapabilities.clampPreset(context, request.resolution)
+                ChipRow(presets, selected, { it.label }, { resolution ->
                     viewModel.updateRequest { it.copy(resolution = resolution) }
                 })
             }

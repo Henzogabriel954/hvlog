@@ -1,12 +1,10 @@
 package online.hcraft.hvlog.ui.projects
 
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -32,15 +30,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,11 +53,15 @@ import online.hcraft.hvlog.ui.common.ClipThumbnail
 import online.hcraft.hvlog.ui.common.StudioPill
 import online.hcraft.hvlog.ui.common.clipCountLabel
 import online.hcraft.hvlog.ui.common.durationLabel
+import online.hcraft.hvlog.ui.common.rememberPressScaleState
+import online.hcraft.hvlog.ui.common.studioPressScale
 import online.hcraft.hvlog.ui.theme.StudioBorder
+import online.hcraft.hvlog.ui.theme.StudioMotion
 import online.hcraft.hvlog.ui.theme.StudioMuted
 import online.hcraft.hvlog.ui.theme.StudioPanel
 import online.hcraft.hvlog.ui.theme.StudioWhite
 import online.hcraft.hvlog.ui.theme.TimestampAmber
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val ProjectTileShape = RoundedCornerShape(20.dp)
@@ -76,6 +81,7 @@ fun ProjectsHomeScreen(
     val active by repository.activeProjectFlow.collectAsStateWithLifecycle()
     val now by rememberProjectClock()
     val scope = rememberCoroutineScope()
+    val enteredAt = rememberSaveable { SystemClock.uptimeMillis() }
     var openingProject by remember { mutableStateOf(false) }
     var activationFailed by remember { mutableStateOf(false) }
 
@@ -112,13 +118,23 @@ fun ProjectsHomeScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(projects, key = { it.id }) { project ->
+            itemsIndexed(
+                items = projects,
+                key = { _, it -> it.id },
+                contentType = { _, _ -> "project" },
+            ) { index, project ->
                 ProjectTile(
                     project = project,
                     active = active?.id == project.id,
                     remaining = project.remainingHours(now.toInstant().toEpochMilli()),
                     enabled = !openingProject,
-                    modifier = Modifier.animateItem(),
+                    index = index,
+                    enteredAt = enteredAt,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = StudioMotion.effectsDefault(),
+                        placementSpec = StudioMotion.spatialDefault(),
+                        fadeOutSpec = StudioMotion.effectsFast(),
+                    ),
                     onEdit = { onEdit(project) },
                     onOpen = {
                         if (!openingProject) {
@@ -137,11 +153,11 @@ fun ProjectsHomeScreen(
                     },
                 )
             }
-            item {
-                val (createInteraction, createScale) = rememberTilePressScale("Escala do novo projeto")
+            item(key = "create_project", contentType = "create_project") {
+                val (createInteraction, createScale) = rememberPressScaleState(enabled = !openingProject)
                 val createBorder by animateColorAsState(
                     targetValue = if (projects.isEmpty()) TimestampAmber else StudioBorder,
-                    animationSpec = tween(220),
+                    animationSpec = StudioMotion.effectsDefault(),
                     label = "Borda do novo projeto",
                 )
                 Surface(
@@ -149,12 +165,14 @@ fun ProjectsHomeScreen(
                     enabled = !openingProject,
                     interactionSource = createInteraction,
                     modifier = Modifier
-                        .animateItem()
+                        .animateItem(
+                            fadeInSpec = StudioMotion.effectsDefault(),
+                            placementSpec = StudioMotion.spatialDefault(),
+                            fadeOutSpec = StudioMotion.effectsFast(),
+                        )
                         .aspectRatio(1f)
-                        .graphicsLayer {
-                            scaleX = createScale
-                            scaleY = createScale
-                        },
+                        .tileEntrance(index = projects.size, enteredAt = enteredAt)
+                        .studioPressScale(createScale),
                     color = StudioPanel,
                     shape = ProjectTileShape,
                     border = BorderStroke(1.dp, createBorder),
@@ -177,16 +195,27 @@ fun ProjectsHomeScreen(
     }
 }
 
+/**
+ * Applies a one-time staggered fade and slide-up entrance inside [graphicsLayer] on first screen entry.
+ */
 @Composable
-private fun rememberTilePressScale(label: String): Pair<MutableInteractionSource, Float> {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = tween(120),
-        label = label,
-    )
-    return interactionSource to scale
+private fun Modifier.tileEntrance(index: Int, enteredAt: Long): Modifier {
+    val shouldAnimate = remember { SystemClock.uptimeMillis() - enteredAt < 1000L }
+    if (!shouldAnimate) return this
+
+    val progress = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    val startOffsetPx = with(density) { 18.dp.toPx() }
+    LaunchedEffect(Unit) {
+        val delayMs = index.coerceAtMost(8) * 45L
+        if (delayMs > 0L) delay(delayMs)
+        progress.animateTo(1f, StudioMotion.spatialDefault())
+    }
+    return graphicsLayer {
+        val p = progress.value
+        alpha = p.coerceIn(0f, 1f)
+        translationY = (1f - p) * startOffsetPx
+    }
 }
 
 @Composable
@@ -195,14 +224,16 @@ private fun ProjectTile(
     active: Boolean,
     remaining: Long?,
     enabled: Boolean,
+    index: Int,
+    enteredAt: Long,
     modifier: Modifier = Modifier,
     onEdit: () -> Unit,
     onOpen: () -> Unit,
 ) {
-    val (interactionSource, pressScale) = rememberTilePressScale("Escala do cartão de projeto")
+    val (interactionSource, pressScale) = rememberPressScaleState(enabled = enabled)
     val borderColor by animateColorAsState(
         targetValue = if (active) TimestampAmber else StudioBorder,
-        animationSpec = tween(220),
+        animationSpec = StudioMotion.effectsDefault(),
         label = "Borda do cartão de projeto",
     )
     Surface(
@@ -211,10 +242,8 @@ private fun ProjectTile(
         interactionSource = interactionSource,
         modifier = modifier
             .aspectRatio(1f)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            },
+            .tileEntrance(index = index, enteredAt = enteredAt)
+            .studioPressScale(pressScale),
         shape = ProjectTileShape,
         color = StudioPanel,
         border = BorderStroke(1.dp, borderColor),

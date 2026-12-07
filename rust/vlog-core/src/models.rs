@@ -57,6 +57,10 @@ pub enum ResolutionPreset {
     #[default]
     #[serde(rename = "fhd_1080p")]
     Fhd1080p,
+    #[serde(rename = "qhd_1440p")]
+    Qhd1440p,
+    #[serde(rename = "uhd_4k")]
+    Uhd4k,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,6 +370,8 @@ impl ResolutionPreset {
         match self {
             Self::Hd720p => (1280, 720),
             Self::Fhd1080p => (1920, 1080),
+            Self::Qhd1440p => (2560, 1440),
+            Self::Uhd4k => (3840, 2160),
         }
     }
 }

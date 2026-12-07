@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
@@ -26,6 +27,8 @@ interface LandscapeNormalizerApi {
         outputVideo: File,
         outputThumbnail: File,
         targetResolution: ResolutionPreset,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long? = null,
     ): NormalizedVideo
 }
 
@@ -40,17 +43,31 @@ class LandscapeNormalizer(context: Context) : LandscapeNormalizerApi {
         outputVideo: File,
         outputThumbnail: File,
         targetResolution: ResolutionPreset,
+        trimStartMs: Long,
+        trimEndMs: Long?,
     ): NormalizedVideo = withContext(Dispatchers.IO) {
         require(source.isFile) { "Source video is missing" }
         require(listOf(source, outputVideo, outputThumbnail).map { it.canonicalFile }.distinct().size == 3) {
             "Source, video output and thumbnail must be different files"
         }
         require(!outputVideo.exists() && !outputThumbnail.exists()) { "Normalization output already exists" }
+        require(trimStartMs >= 0L) { "Trim start must be non-negative" }
+        if (trimEndMs != null) {
+            require(trimEndMs > trimStartMs) { "Trim end must be greater than trim start" }
+        }
         val (width, height) = targetResolution.let { it.width to it.height }
 
         try {
             val effects = source.readVideoMetadata().orientationEffects(width, height)
-            val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source)))
+            val mediaItemBuilder = MediaItem.Builder().setUri(Uri.fromFile(source))
+            if (trimStartMs > 0L || trimEndMs != null) {
+                val clipping = MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(trimStartMs.coerceAtLeast(0L))
+                    .apply { trimEndMs?.let { setEndPositionMs(it) } }
+                    .build()
+                mediaItemBuilder.setClippingConfiguration(clipping)
+            }
+            val item = EditedMediaItem.Builder(mediaItemBuilder.build())
                 .setEffects(Effects(emptyList(), effects))
                 .build()
             exportWithTransformer(context, outputVideo) { path -> start(item, path) }
@@ -59,7 +76,7 @@ class LandscapeNormalizer(context: Context) : LandscapeNormalizerApi {
             metadata.requireLandscape(width, height)
             writeThumbnail(outputVideo, outputThumbnail, metadata.durationMs)
             NormalizedVideo(metadata.durationMs, width, height)
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             outputVideo.delete()
             outputThumbnail.delete()
             throw failure
@@ -67,8 +84,13 @@ class LandscapeNormalizer(context: Context) : LandscapeNormalizerApi {
     }
 
     private fun writeThumbnail(video: File, output: File, durationMs: Long) {
+        val timeUs = durationMs * 500
         val frame = video.withMetadataRetriever {
-            getFrameAtTime(durationMs * 500, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 960, 540)
+            } else {
+                null
+            } ?: getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: error("Could not extract a thumbnail frame")
         }
         try {

@@ -15,11 +15,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,16 +34,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import online.hcraft.hvlog.core.contract.ProjectRecord
 import online.hcraft.hvlog.core.contract.VlogRepositoryApi
+import online.hcraft.hvlog.ui.common.StudioDraggableSheet
 import online.hcraft.hvlog.ui.common.StudioPill
 import online.hcraft.hvlog.ui.common.clipCountLabel
 import online.hcraft.hvlog.ui.common.durationLabel
+import online.hcraft.hvlog.ui.common.rememberPressScaleState
+import online.hcraft.hvlog.ui.common.studioPressScale
 import online.hcraft.hvlog.ui.theme.StudioBorder
+import online.hcraft.hvlog.ui.theme.StudioMotion
 import online.hcraft.hvlog.ui.theme.StudioMuted
 import online.hcraft.hvlog.ui.theme.StudioPanel
 import online.hcraft.hvlog.ui.theme.TimestampAmber
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectsSheet(
     repository: VlogRepositoryApi,
@@ -61,7 +62,7 @@ fun ProjectsSheet(
     var message by remember { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }) {
+    StudioDraggableSheet(enabled = !busy, onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -74,13 +75,21 @@ fun ProjectsSheet(
             if (busy) Text("Atualizando projetos...", color = StudioMuted)
             message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (projects.isEmpty()) Text("Nenhum projeto criado.", color = StudioMuted)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(projects, key = { it.id }) { project ->
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(projects, key = { it.id }, contentType = { "project" }) { project ->
                     ProjectCard(
                         project = project,
                         active = active?.id == project.id || project.isActive,
                         remaining = project.remainingHours(now.toInstant().toEpochMilli()),
                         enabled = !busy,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = StudioMotion.effectsDefault(),
+                            placementSpec = StudioMotion.spatialDefault(),
+                            fadeOutSpec = StudioMotion.effectsFast(),
+                        ),
                         onSelect = {
                             if (!busy) {
                                 busy = true
@@ -145,13 +154,17 @@ private fun ProjectCard(
     active: Boolean,
     remaining: Long?,
     enabled: Boolean,
+    modifier: Modifier = Modifier,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val (interactionSource, pressScale) = rememberPressScaleState(enabled = enabled)
     Surface(
         onClick = onSelect,
         enabled = enabled,
+        interactionSource = interactionSource,
+        modifier = modifier.studioPressScale(pressScale),
         color = StudioPanel,
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, if (active) TimestampAmber else StudioBorder),

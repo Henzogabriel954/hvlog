@@ -33,6 +33,32 @@ interface VlogRepositoryApi {
         targetResolution: ResolutionPreset,
         projectTag: String? = null,
         projectId: String? = null,
+        trimStartMs: Long,
+        trimEndMs: Long? = null,
+    ): Result<ClipRecord> = registerAndNormalizeClip(
+        rawFile = rawFile,
+        recordedAtMs = recordedAtMs,
+        utcOffsetSeconds = utcOffsetSeconds,
+        durationMs = durationMs,
+        sourceWidth = sourceWidth,
+        sourceHeight = sourceHeight,
+        sourceRotationDeg = sourceRotationDeg,
+        targetResolution = targetResolution,
+        projectTag = projectTag,
+        projectId = projectId,
+    )
+
+    suspend fun registerAndNormalizeClip(
+        rawFile: File,
+        recordedAtMs: Long,
+        utcOffsetSeconds: Int,
+        durationMs: Long,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        sourceRotationDeg: Int,
+        targetResolution: ResolutionPreset,
+        projectTag: String? = null,
+        projectId: String? = null,
     ): Result<ClipRecord> = registerAndNormalizeClip(
         rawFile = rawFile,
         recordedAtMs = recordedAtMs,
@@ -124,6 +150,8 @@ interface CameraControllerApi {
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
     )
+
+    fun setTargetResolution(resolution: ResolutionPreset) {}
 
     fun unbind()
 

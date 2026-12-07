@@ -63,7 +63,14 @@ class JniResponseParserTest {
     fun wireEnumsRoundTripWithExactValues() {
         assertWireNames(TimestampFormat.entries, listOf("hm_colon", "hm_dot", "date_and_time"))
         assertWireNames(TimestampStyle.entries, listOf("center_clean", "bottom_left_minimal", "pill_badge", "hidden"))
-        assertWireNames(ResolutionPreset.entries, listOf("hd_720p", "fhd_1080p"))
+        assertWireNames(
+            ResolutionPreset.entries,
+            listOf("hd_720p", "fhd_1080p", "qhd_1440p", "uhd_4k"),
+        )
+        assertEquals(2560 to 1440, ResolutionPreset.QHD_1440P.width to ResolutionPreset.QHD_1440P.height)
+        assertEquals(3840 to 2160, ResolutionPreset.UHD_4K.width to ResolutionPreset.UHD_4K.height)
+        roundTrip(RenderPlanRequest(PeriodKind.Hours24(NOW, OFFSET), resolution = ResolutionPreset.QHD_1440P))
+        roundTrip(RenderPlanRequest(PeriodKind.Hours24(NOW, OFFSET), resolution = ResolutionPreset.UHD_4K))
         assertWireNames(SyncStatus.entries, listOf("local_only", "pending_upload", "synced", "sync_error"))
         assertWireNames(WidgetPeriod.entries, listOf("hours24", "hours48", "month"))
     }

@@ -4,6 +4,7 @@ import online.hcraft.hvlog.camera.recordingTargetMs
 import online.hcraft.hvlog.core.contract.NormalizedCropRect
 import online.hcraft.hvlog.core.contract.RenderPlan
 import online.hcraft.hvlog.core.contract.RenderSegment
+import online.hcraft.hvlog.core.contract.ResolutionPreset
 import online.hcraft.hvlog.core.contract.TimestampStyle
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
@@ -14,8 +15,10 @@ import org.junit.Test
 
 class MediaConfigurationTest {
     @Test
-    fun captureDurationClampsToTwoThroughTenSeconds() {
-        assertEquals(2000L, recordingTargetMs(Int.MIN_VALUE))
+    fun captureDurationClampsToOneThroughTenSeconds() {
+        assertEquals(1000L, recordingTargetMs(Int.MIN_VALUE))
+        assertEquals(1000L, recordingTargetMs(0))
+        assertEquals(1000L, recordingTargetMs(1))
         assertEquals(2000L, recordingTargetMs(2))
         assertEquals(3000L, recordingTargetMs(3))
         assertEquals(4000L, recordingTargetMs(4))
@@ -74,6 +77,47 @@ class MediaConfigurationTest {
         assertThrows(IllegalArgumentException::class.java) {
             buildOrientationNormalizationEffects(1920, 1080, 0, 1080, 1920)
         }
+    }
+
+    @Test
+    fun orientationEffectsNormalizeFourByThreeAndThreeByTwoIntoQhdAndUhd() {
+        val presets = listOf(ResolutionPreset.QHD_1440P, ResolutionPreset.UHD_4K)
+        val expectedCounterClockwise = mapOf(90 to 270, 270 to 90)
+        for (preset in presets) {
+            for ((width, height) in listOf(1440 to 1920, 1080 to 1440)) {
+                for ((rotation, ccw) in expectedCounterClockwise) {
+                    val config = buildOrientationNormalizationEffects(width, height, rotation, preset.width, preset.height)
+                    assertEquals(ccw, config.counterClockwiseRotation)
+                    assertEquals(preset.width, config.targetWidth)
+                    assertEquals(preset.height, config.targetHeight)
+                    assertTrue(config.cropToFill)
+                }
+            }
+            for ((width, height, rotation, ccw) in listOf(
+                listOf(1440, 2160, 0, 0),
+                listOf(1080, 1620, 180, 180),
+                listOf(2160, 1440, 90, 270),
+                listOf(1620, 1080, 270, 90),
+            )) {
+                val config = buildOrientationNormalizationEffects(width, height, rotation, preset.width, preset.height)
+                assertEquals(ccw, config.counterClockwiseRotation)
+                assertEquals(preset.width, config.targetWidth)
+                assertEquals(preset.height, config.targetHeight)
+                assertTrue(config.cropToFill)
+            }
+        }
+    }
+
+    @Test
+    fun centerCropCentersFourByThreeAndThreeByTwoPortraitIntoQhdAndUhd() {
+        for (preset in listOf(ResolutionPreset.QHD_1440P, ResolutionPreset.UHD_4K)) {
+            assertEquals(PixelCrop(0, 555, 1440, 1365), centerCrop(1440, 1920, preset.width, preset.height))
+            assertEquals(PixelCrop(0, 416, 1080, 1023), centerCrop(1080, 1440, preset.width, preset.height))
+            assertEquals(PixelCrop(0, 675, 1440, 1485), centerCrop(1440, 2160, preset.width, preset.height))
+            assertEquals(PixelCrop(0, 600, 1280, 1320), centerCrop(1280, 1920, preset.width, preset.height))
+        }
+        assertEquals(PixelCrop(0, 555, 1440, 1365), centerCrop(1440, 1920, 480, 270))
+        assertEquals(PixelCrop(0, 675, 1440, 1485), centerCrop(1440, 2160, 480, 270))
     }
 
     @Test

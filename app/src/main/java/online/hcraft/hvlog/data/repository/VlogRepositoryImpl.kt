@@ -25,6 +25,7 @@ import online.hcraft.hvlog.core.contract.WidgetSnapshot
 import online.hcraft.hvlog.data.jni.JniResponseParser.encode
 import online.hcraft.hvlog.data.jni.JniResponseParser.parse
 import online.hcraft.hvlog.data.jni.VlogCoreBridge
+import online.hcraft.hvlog.media.DeviceVideoCapabilities
 import online.hcraft.hvlog.media.LandscapeNormalizerApi
 import java.io.File
 import java.time.Instant
@@ -82,43 +83,84 @@ class VlogRepositoryImpl(
         targetResolution: ResolutionPreset,
         projectTag: String?,
         projectId: String?,
+        trimStartMs: Long,
+        trimEndMs: Long?,
     ): Result<ClipRecord> = try {
-        resultOfChange {
-            val directory = File(context.filesDir, "clips")
-            check(directory.mkdirs() || directory.isDirectory) { "Cannot create clips directory" }
+        val directory = File(context.filesDir, "clips")
+        check(directory.mkdirs() || directory.isDirectory) { "Cannot create clips directory" }
+        val effectiveResolution = DeviceVideoCapabilities.clampPreset(context, targetResolution)
+
+        val clip = locked {
             val request = RegisterClipRequest(
                 rawFile.absolutePath, recordedAtMs, utcOffsetSeconds, durationMs,
                 sourceWidth, sourceHeight, sourceRotationDeg,
                 projectId = projectId ?: activeProjectFlow.value?.id ?: settingsFlow.value.activeProjectId,
                 projectTag = projectTag ?: activeProjectFlow.value?.name,
             )
-            val clip = parse<ClipRecord>(VlogCoreBridge.nativeRegisterClip(encode(request)))
-            val video = File(directory, "${clip.id}.mp4")
-            val thumbnail = File(directory, "thumb_${clip.id}.jpg")
-            val normalized = try {
-                val output = normalizer.normalize(rawFile, video, thumbnail, targetResolution)
-                coroutineContext.ensureActive()
+            parse<ClipRecord>(VlogCoreBridge.nativeRegisterClip(encode(request)))
+        }
+
+        val video = File(directory, "${clip.id}.mp4")
+        val thumbnail = File(directory, "thumb_${clip.id}.jpg")
+        val normalized = try {
+            val output = normalizer.normalize(
+                rawFile,
+                video,
+                thumbnail,
+                effectiveResolution,
+                trimStartMs,
+                trimEndMs,
+            )
+            coroutineContext.ensureActive()
+            locked {
                 val mark = MarkNormalizedRequest(
                     clip.id, video.absolutePath, thumbnail.absolutePath,
                     output.durationMs, output.width, output.height,
                 )
-                parse<ClipRecord>(VlogCoreBridge.nativeMarkClipNormalized(encode(mark)))
-            } catch (failure: Exception) {
+                val saved = parse<ClipRecord>(VlogCoreBridge.nativeMarkClipNormalized(encode(mark)))
+                refreshAfterWrite { refreshProjectViews() }
+                saved
+            }
+        } catch (failure: Throwable) {
+            withContext(NonCancellable + ioDispatcher) {
                 video.delete()
                 thumbnail.delete()
                 try {
-                    deleteNativeClip(clip.id)
-                } catch (cleanupFailure: Exception) {
+                    locked { deleteNativeClip(clip.id) }
+                } catch (cleanupFailure: Throwable) {
                     failure.addSuppressed(cleanupFailure)
                 }
-                throw failure
             }
-            refreshAfterWrite { refreshProjectViews() }
-            normalized
+            throw failure
         }
+        notifyDataChangedSafely()
+        Result.success(normalized)
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    } catch (failure: LinkageError) {
+        Result.failure(failure)
     } finally {
         withContext(NonCancellable + ioDispatcher) { rawFile.delete() }
     }
+
+    override suspend fun registerAndNormalizeClip(
+        rawFile: File,
+        recordedAtMs: Long,
+        utcOffsetSeconds: Int,
+        durationMs: Long,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        sourceRotationDeg: Int,
+        targetResolution: ResolutionPreset,
+        projectTag: String?,
+        projectId: String?,
+    ): Result<ClipRecord> = registerAndNormalizeClip(
+        rawFile, recordedAtMs, utcOffsetSeconds, durationMs, sourceWidth, sourceHeight,
+        sourceRotationDeg, targetResolution, projectTag, projectId,
+        trimStartMs = 0L, trimEndMs = null,
+    )
 
     override suspend fun registerAndNormalizeClip(
         rawFile: File,
@@ -218,8 +260,8 @@ class VlogRepositoryImpl(
         if (initialized) return
         val abandonedBefore = System.currentTimeMillis() - RAW_CAPTURE_MAX_AGE_MS
         context.cacheDir.listFiles()?.forEach { file ->
-            if (file.isFile && file.name.startsWith("raw_") && file.extension == "mp4" &&
-                file.lastModified() < abandonedBefore
+            if (file.isFile && (file.name.startsWith("raw_") || file.name.startsWith("import_")) &&
+                file.extension == "mp4" && file.lastModified() < abandonedBefore
             ) {
                 file.delete()
             }
@@ -293,17 +335,19 @@ class VlogRepositoryImpl(
         Result.failure(failure)
     }
 
+    private suspend fun notifyDataChangedSafely() {
+        try {
+            onDataChanged()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not notify data change", failure)
+        }
+    }
+
     private suspend fun <T> resultOfChange(operation: suspend () -> T): Result<T> {
         val result = resultOf(operation)
-        if (result.isSuccess) {
-            try {
-                onDataChanged()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (failure: Exception) {
-                Log.w(TAG, "Could not notify data change", failure)
-            }
-        }
+        if (result.isSuccess) notifyDataChangedSafely()
         return result
     }
 

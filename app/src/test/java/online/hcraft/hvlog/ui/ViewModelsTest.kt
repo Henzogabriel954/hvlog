@@ -41,7 +41,9 @@ import online.hcraft.hvlog.ui.camera.CameraViewModel
 import online.hcraft.hvlog.ui.camera.ClipDurationOptions
 import online.hcraft.hvlog.ui.camera.computeRotatedFrameWidth
 import online.hcraft.hvlog.ui.camera.formatZoomLabel
+import online.hcraft.hvlog.ui.camera.nextClipDuration
 import online.hcraft.hvlog.ui.camera.nextZoomPreset
+import online.hcraft.hvlog.ui.camera.normalizeClipDuration
 import online.hcraft.hvlog.ui.camera.zoomPresetsFor
 import kotlin.math.abs
 import kotlin.math.cos
@@ -95,6 +97,7 @@ class ViewModelsTest {
 
     @Test
     fun durationChipsInitializePersistCycleAndDriveTimedCapture() = runTest(dispatcher) {
+        assertEquals((1..10).toList(), ClipDurationOptions)
         val model = track(CameraViewModel(repository, dependencies.cameraController) { Now })
         runCurrent()
         assertEquals(3, model.duration.value)
@@ -105,12 +108,12 @@ class ViewModelsTest {
             assertEquals(seconds, model.duration.value)
             assertEquals(seconds, repository.settingsFlow.value.defaultDurationSeconds)
         }
-        model.selectDuration(6)
+        model.selectDuration(0)
+        model.selectDuration(11)
         assertEquals(10, model.duration.value)
 
-        // Verify cyclic progression: 10 -> 2 -> 3 -> 4 -> 5 -> 10
-        val expectedCycle = listOf(2, 3, 4, 5, 10)
-        for (expected in expectedCycle) {
+        // Verify cyclic progression: 10 -> 1 -> 2 -> ... -> 10
+        for (expected in ClipDurationOptions) {
             model.cycleDuration()
             runCurrent()
             assertEquals(expected, model.duration.value)
@@ -122,6 +125,36 @@ class ViewModelsTest {
         assertEquals(1, repository.clipsFlow.value.size)
         assertEquals(1, model.recentClips.value.size)
         assertFalse(model.saving.value)
+    }
+
+    @Test
+    fun clipDurationHelpersNormalizeAndCycleOneThroughTenSeconds() = runTest(dispatcher) {
+        assertEquals((1..10).toList(), ClipDurationOptions)
+        assertEquals(1, normalizeClipDuration(Int.MIN_VALUE))
+        assertEquals(1, normalizeClipDuration(0))
+        assertEquals(1, normalizeClipDuration(1))
+        assertEquals(6, normalizeClipDuration(6))
+        assertEquals(10, normalizeClipDuration(10))
+        assertEquals(10, normalizeClipDuration(11))
+        assertEquals(10, normalizeClipDuration(Int.MAX_VALUE))
+
+        assertEquals(2, nextClipDuration(1))
+        assertEquals(1, nextClipDuration(10))
+        assertEquals(2, nextClipDuration(0))
+        assertEquals(1, nextClipDuration(99))
+        for (seconds in 1..9) {
+            assertEquals(seconds + 1, nextClipDuration(seconds))
+        }
+
+        repository.settingsFlow.value = AppSettings(defaultDurationSeconds = 0)
+        val lowClamped = track(CameraViewModel(repository, dependencies.cameraController) { Now })
+        runCurrent()
+        assertEquals(1, lowClamped.duration.value)
+
+        repository.settingsFlow.value = AppSettings(defaultDurationSeconds = 99)
+        val highClamped = track(CameraViewModel(repository, dependencies.cameraController) { Now })
+        runCurrent()
+        assertEquals(10, highClamped.duration.value)
     }
 
     @Test
@@ -301,7 +334,7 @@ class ViewModelsTest {
     }
 
     @Test
-    fun timelineChangesPeriodAndMonthAndOnlyRequestsRingFor24Hours() = runTest(dispatcher) {
+    fun timelineWithNoActiveProjectDefaultsTo24HoursIgnoresProjectTogglesAndDeletesClips() = runTest(dispatcher) {
         repository.clipsFlow.value = listOf(
             clip("recent", NowMs - 1000),
             clip("previous", NowMs - 2000),
@@ -312,28 +345,64 @@ class ViewModelsTest {
         assertEquals(PeriodKind.Hours24(NowMs, -10_800), model.state.value.period)
         assertEquals(listOf("previous", "recent"), model.state.value.clips.map { it.id })
         assertEquals(listOf(NowMs to -10_800), repository.ringRequests)
+        assertEquals(1, repository.periodRequests.size)
 
-        model.selectFilter(TimelineFilter.HOURS_48)
+        model.selectFilter(TimelineFilter.PROJECT)
+        model.togglePeriod()
+        model.selectFilter(TimelineFilter.HOURS_24)
         runCurrent()
-        assertEquals(PeriodKind.Hours48(NowMs, -10_800), repository.periodRequests.last())
-        assertNull(model.state.value.ring)
-
-        model.selectFilter(TimelineFilter.MONTH)
-        runCurrent()
-        assertEquals(PeriodKind.CalendarMonth(2026, 12, -10_800), repository.periodRequests.last())
-        model.moveMonth(1)
-        runCurrent()
-        assertEquals(PeriodKind.CalendarMonth(2027, 1, -10_800), model.state.value.period)
-        model.moveMonth(-2)
-        runCurrent()
-        assertEquals(PeriodKind.CalendarMonth(2026, 11, -10_800), model.state.value.period)
+        assertEquals(PeriodKind.Hours24(NowMs, -10_800), model.state.value.period)
+        assertEquals(1, repository.periodRequests.size)
         assertEquals(1, repository.ringRequests.size)
 
-        assertEquals(listOf("november"), model.state.value.clips.map { it.id })
-        model.deleteClip("november")
+        model.deleteClip("recent")
         runCurrent()
-        assertTrue(model.state.value.clips.isEmpty())
-        assertTrue(repository.clipsFlow.value.none { it.id == "november" })
+        assertEquals(listOf("previous"), model.state.value.clips.map { it.id })
+        assertTrue(repository.clipsFlow.value.none { it.id == "recent" })
+    }
+
+    @Test
+    fun timelineTogglesBetweenProjectAnd24HoursAndReactsToActiveProjectChanges() = runTest(dispatcher) {
+        val project = project("sp", "48 horas em SP")
+        repository.activeProjectFlow.value = project
+        repository.clipsFlow.value = listOf(
+            clip("from-project", NowMs - 90_000_000L).copy(projectId = project.id),
+            clip("unassigned-recent", NowMs - 1_000L),
+        )
+        val model = track(TimelineViewModel(repository) { Now })
+        runCurrent()
+        assertEquals(PeriodKind.Project(project.id, -10_800), model.state.value.period)
+        assertEquals(listOf("from-project"), model.state.value.clips.map { it.id })
+        assertNull(model.state.value.ring)
+        assertTrue(repository.ringRequests.isEmpty())
+
+        model.togglePeriod()
+        runCurrent()
+        assertEquals(PeriodKind.Hours24(NowMs, -10_800), model.state.value.period)
+        assertEquals(listOf("unassigned-recent"), model.state.value.clips.map { it.id })
+        assertEquals(1, repository.ringRequests.size)
+        assertEquals(0, model.state.value.ring?.totalClips)
+
+        model.togglePeriod()
+        runCurrent()
+        assertEquals(PeriodKind.Project(project.id, -10_800), model.state.value.period)
+        assertEquals(listOf("from-project"), model.state.value.clips.map { it.id })
+        assertNull(model.state.value.ring)
+        assertEquals(1, repository.ringRequests.size)
+
+        // Clearing activeProject while viewing Project falls back to Hours24 and loads the ring.
+        repository.activeProjectFlow.value = null
+        runCurrent()
+        assertEquals(PeriodKind.Hours24(NowMs, -10_800), model.state.value.period)
+        assertEquals(listOf("unassigned-recent"), model.state.value.clips.map { it.id })
+        assertEquals(2, repository.ringRequests.size)
+
+        // Restoring activeProject while viewing Hours24 switches back to Project.
+        repository.activeProjectFlow.value = project
+        runCurrent()
+        assertEquals(PeriodKind.Project(project.id, -10_800), model.state.value.period)
+        assertNull(model.state.value.ring)
+        assertEquals(2, repository.ringRequests.size)
     }
 
     @Test

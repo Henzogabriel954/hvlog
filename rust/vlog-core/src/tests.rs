@@ -1058,6 +1058,14 @@ fn renders_using_explicit_order_clip_local_days_and_clamped_batch_trim() {
     assert_eq!((plan.output_width, plan.output_height), (1920, 1080));
     assert_eq!(plan.segments[2].timestamp_text, "02/12 · 08:40");
 
+    request.resolution = ResolutionPreset::Qhd1440p;
+    let plan = engine.build_render_plan(&request).unwrap();
+    assert_eq!((plan.output_width, plan.output_height), (2560, 1440));
+
+    request.resolution = ResolutionPreset::Uhd4k;
+    let plan = engine.build_render_plan(&request).unwrap();
+    assert_eq!((plan.output_width, plan.output_height), (3840, 2160));
+
     request.timestamp_style = TimestampStyle::Hidden;
     assert!(
         engine
@@ -1341,4 +1349,18 @@ fn serializes_wire_values_and_envelope_codes() {
     );
     let err = serde_json::from_str::<PeriodKind>("{}").unwrap_err();
     assert_eq!(CoreError::from(err).code(), "INVALID_JSON");
+
+    for (preset, wire, dims) in [
+        (ResolutionPreset::Hd720p, "hd_720p", (1280, 720)),
+        (ResolutionPreset::Fhd1080p, "fhd_1080p", (1920, 1080)),
+        (ResolutionPreset::Qhd1440p, "qhd_1440p", (2560, 1440)),
+        (ResolutionPreset::Uhd4k, "uhd_4k", (3840, 2160)),
+    ] {
+        assert_eq!(preset.dimensions(), dims);
+        assert_eq!(serde_json::to_value(preset).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<ResolutionPreset>(json!(wire)).unwrap(),
+            preset
+        );
+    }
 }

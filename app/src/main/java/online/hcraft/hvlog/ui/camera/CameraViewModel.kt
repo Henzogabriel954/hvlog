@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal val ClipDurationOptions = listOf(2, 3, 4, 5, 10)
+internal val ClipDurationOptions = (1..10).toList()
 
 internal fun normalizeClipDuration(seconds: Int): Int {
     val clamped = seconds.coerceIn(ClipDurationOptions.first(), ClipDurationOptions.last())
@@ -63,6 +63,7 @@ class CameraViewModel(
                 if (requestedDuration == null) {
                     _duration.value = normalizeClipDuration(settings.defaultDurationSeconds)
                 }
+                controller.setTargetResolution(settings.resolution)
             }
         }
         viewModelScope.launch {

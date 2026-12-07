@@ -82,6 +82,12 @@ enum class ResolutionPreset(val width: Int, val height: Int, val label: String) 
 
     @SerialName("fhd_1080p")
     FHD_1080P(1920, 1080, "1080p"),
+
+    @SerialName("qhd_1440p")
+    QHD_1440P(2560, 1440, "2K"),
+
+    @SerialName("uhd_4k")
+    UHD_4K(3840, 2160, "4K"),
 }
 
 @Serializable
@@ -367,6 +373,7 @@ data class CameraControlsState(
     val maxZoomRatio: Float = 4.0f,
     val availableZoomPresets: List<Float> = listOf(1.0f, 2.0f),
     val uiRotationDegrees: Int = 0,
+    val captureAspectRatio: Float = 16f / 9f,
 )
 
 sealed interface CompileProgress {

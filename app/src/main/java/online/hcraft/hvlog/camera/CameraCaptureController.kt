@@ -7,15 +7,20 @@ import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.OrientationEventListener
 import android.view.Surface
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.core.TorchState
 import androidx.camera.core.ZoomState
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
@@ -35,6 +40,8 @@ import online.hcraft.hvlog.core.contract.CameraControllerApi
 import online.hcraft.hvlog.core.contract.CameraControlsState
 import online.hcraft.hvlog.core.contract.CaptureState
 import online.hcraft.hvlog.core.contract.RecordedClipRaw
+import online.hcraft.hvlog.core.contract.ResolutionPreset
+import online.hcraft.hvlog.media.DeviceVideoCapabilities
 import online.hcraft.hvlog.media.readVideoMetadata
 import java.io.File
 import java.time.Instant
@@ -72,6 +79,9 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
     private var lifecycleOwner: LifecycleOwner? = null
     private var bindingGeneration = 0
     private var lensFacing = CameraSelector.LENS_FACING_BACK
+    private var targetResolution = ResolutionPreset.FHD_1080P
+    private var captureAspectRatio = 16f / 9f
+    private var pendingRebind = false
     private var activeCapture: ActiveCapture? = null
     private var deviceRotation: Int? = null
     private var currentUiRotationDegrees: Int = 0
@@ -129,6 +139,23 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         scope.launch { bind(lifecycleOwner, previewView) }
     }
 
+    override fun setTargetResolution(resolution: ResolutionPreset) {
+        scope.launch {
+            if (targetResolution == resolution) return@launch
+            targetResolution = resolution
+            val owner = lifecycleOwner
+            val view = previewView
+            if (owner != null && view != null) {
+                if (activeCapture == null) {
+                    pendingRebind = false
+                    bind(owner, view)
+                } else {
+                    pendingRebind = true
+                }
+            }
+        }
+    }
+
     private fun bind(lifecycleOwner: LifecycleOwner, view: PreviewView) {
         cancelActiveCapture()
         releaseUseCases()
@@ -151,15 +178,58 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                         CameraSelector.Builder().requireLensFacing(lensFacing).build()
                     }
                     val rotation = view.display?.rotation ?: Surface.ROTATION_0
-                    val newPreview = Preview.Builder().setTargetRotation(rotation).build()
-                    newPreview.setSurfaceProvider(view.surfaceProvider)
-                    val recorder = Recorder.Builder().setQualitySelector(
-                        QualitySelector.from(Quality.FHD, FallbackStrategy.higherQualityOrLowerThan(Quality.SD)),
-                    ).build()
-                    val newVideo = VideoCapture.withOutput(recorder).apply {
-                        targetRotation = deviceRotation ?: rotation
+                    val config = selectCaptureConfig(cameraProvider, selector)
+                    var boundAspect = config.aspectRatio
+                    val (bound, newPreview, newVideo) = try {
+                        bindUseCases(
+                            cameraProvider = cameraProvider,
+                            lifecycleOwner = lifecycleOwner,
+                            selector = selector,
+                            view = view,
+                            rotation = rotation,
+                            aspectRatio = config.aspectRatio,
+                            qualitySelector = config.qualitySelector,
+                            useCodecCapabilities = true,
+                        ).also {
+                            Log.i(
+                                TAG,
+                                "Bound camera lens=$lensFacing preset=$targetResolution quality=${config.quality} aspect=${aspectLabel(boundAspect)}",
+                            )
+                        }
+                    } catch (failure: IllegalArgumentException) {
+                        Log.w(
+                            TAG,
+                            "Primary bind failed for aspect=${aspectLabel(config.aspectRatio)}; falling back to 16:9 FHD",
+                            failure,
+                        )
+                        cameraProvider.unbindAll()
+                        boundAspect = AspectRatio.RATIO_16_9
+                        bindUseCases(
+                            cameraProvider = cameraProvider,
+                            lifecycleOwner = lifecycleOwner,
+                            selector = selector,
+                            view = view,
+                            rotation = rotation,
+                            aspectRatio = AspectRatio.RATIO_16_9,
+                            qualitySelector = QualitySelector.from(Quality.FHD, FallbackStrategy.higherQualityOrLowerThan(Quality.SD)),
+                            useCodecCapabilities = false,
+                        ).also {
+                            Log.i(TAG, "Bound fallback camera lens=$lensFacing quality=FHD aspect=16:9")
+                        }
                     }
-                    val bound = cameraProvider.bindToLifecycle(lifecycleOwner, selector, newPreview, newVideo)
+                    val resolvedPreviewSize = newPreview.resolutionInfo?.resolution
+                    captureAspectRatio = if (resolvedPreviewSize != null && minOf(resolvedPreviewSize.width, resolvedPreviewSize.height) > 0) {
+                        maxOf(resolvedPreviewSize.width, resolvedPreviewSize.height).toFloat() /
+                            minOf(resolvedPreviewSize.width, resolvedPreviewSize.height).toFloat()
+                    } else if (boundAspect == AspectRatio.RATIO_4_3) {
+                        4f / 3f
+                    } else {
+                        16f / 9f
+                    }
+                    Log.i(
+                        TAG,
+                        "Resolved preview=$resolvedPreviewSize boundAspect=${aspectLabel(boundAspect)} captureAspect=$captureAspectRatio",
+                    )
                     provider = cameraProvider
                     preview = newPreview
                     videoCapture = newVideo
@@ -187,6 +257,72 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                 }
             }
         }, mainExecutor)
+    }
+
+    private fun selectCaptureConfig(
+        cameraProvider: ProcessCameraProvider,
+        selector: CameraSelector,
+    ): CaptureConfig {
+        val effectivePreset = DeviceVideoCapabilities.clampPreset(context, targetResolution)
+        val supportedQualities = runCatching {
+            val info = cameraProvider.getCameraInfo(selector)
+            Recorder.getVideoCapabilities(info, Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
+                .getSupportedQualities(DynamicRange.SDR)
+        }.getOrDefault(emptyList())
+
+        val use4by3 = if (effectivePreset == ResolutionPreset.UHD_4K) {
+            DeviceVideoCapabilities.has4by3CameraStream(context, lensFacing, minShortSide = 2160)
+        } else {
+            DeviceVideoCapabilities.has4by3CameraStream(context, lensFacing, minShortSide = minOf(effectivePreset.height, 1080))
+        }
+        val aspectRatio = if (use4by3) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
+        val preferredQuality = when (effectivePreset) {
+            ResolutionPreset.HD_720P -> Quality.HD
+            ResolutionPreset.FHD_1080P -> Quality.FHD
+            ResolutionPreset.QHD_1440P -> if (Quality.UHD in supportedQualities && !use4by3) Quality.UHD else Quality.FHD
+            ResolutionPreset.UHD_4K -> if (Quality.UHD in supportedQualities) Quality.UHD else Quality.HIGHEST
+        }
+        val qualitySelector = QualitySelector.from(
+            preferredQuality,
+            FallbackStrategy.lowerQualityOrHigherThan(preferredQuality),
+        )
+        return CaptureConfig(aspectRatio, preferredQuality, qualitySelector)
+    }
+
+    private fun bindUseCases(
+        cameraProvider: ProcessCameraProvider,
+        lifecycleOwner: LifecycleOwner,
+        selector: CameraSelector,
+        view: PreviewView,
+        rotation: Int,
+        aspectRatio: Int,
+        qualitySelector: QualitySelector,
+        useCodecCapabilities: Boolean,
+    ): Triple<Camera, Preview, VideoCapture<Recorder>> {
+        val aspectStrategy = if (aspectRatio == AspectRatio.RATIO_4_3) {
+            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        } else {
+            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        }
+        val resolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspectStrategy)
+            .build()
+        val newPreview = Preview.Builder()
+            .setResolutionSelector(resolutionSelector)
+            .setTargetRotation(rotation)
+            .build()
+        newPreview.setSurfaceProvider(view.surfaceProvider)
+        val recorderBuilder = Recorder.Builder()
+            .setQualitySelector(qualitySelector)
+            .setAspectRatio(aspectRatio)
+        if (useCodecCapabilities) {
+            recorderBuilder.setVideoCapabilitiesSource(Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
+        }
+        val newVideo = VideoCapture.withOutput(recorderBuilder.build()).apply {
+            targetRotation = deviceRotation ?: rotation
+        }
+        val bound = cameraProvider.bindToLifecycle(lifecycleOwner, selector, newPreview, newVideo)
+        return Triple(bound, newPreview, newVideo)
     }
 
     override fun unbind() {
@@ -289,6 +425,10 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
                 scope.launch {
                     val raw = try {
                         val metadata = withContext(Dispatchers.IO) { session.file.readVideoMetadata() }
+                        Log.i(
+                            TAG,
+                            "Recorded raw video ${metadata.width}x${metadata.height} rot=${metadata.rotationDegrees} dur=${metadata.durationMs}ms",
+                        )
                         RecordedClipRaw(
                             rawFile = session.file,
                             recordedAtMs = session.recordedAt.toEpochMilli(),
@@ -433,9 +573,11 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         preview = null
         videoCapture = null
         previewView = null
+        captureAspectRatio = 16f / 9f
         controls.value = CameraControlsState(
             isBackCamera = lensFacing == CameraSelector.LENS_FACING_BACK,
             uiRotationDegrees = currentUiRotationDegrees,
+            captureAspectRatio = captureAspectRatio,
         )
     }
 
@@ -446,6 +588,12 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
         if (updated != currentUiRotationDegrees) {
             currentUiRotationDegrees = updated
             updateControls()
+        }
+        if (pendingRebind && activeCapture == null) {
+            pendingRebind = false
+            val owner = lifecycleOwner
+            val view = previewView
+            if (owner != null && view != null) bind(owner, view)
         }
     }
 
@@ -470,6 +618,7 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
             maxZoomRatio = maximum,
             availableZoomPresets = presets,
             uiRotationDegrees = currentUiRotationDegrees,
+            captureAspectRatio = captureAspectRatio,
         )
     }
 
@@ -494,10 +643,23 @@ class CameraCaptureController(context: Context) : CameraControllerApi {
 
         fun elapsedMs(): Long = startedAt?.let { SystemClock.elapsedRealtime() - it } ?: 0L
     }
+
+    private data class CaptureConfig(
+        val aspectRatio: Int,
+        val quality: Quality,
+        val qualitySelector: QualitySelector,
+    )
+
+    private fun aspectLabel(aspectRatio: Int): String =
+        if (aspectRatio == AspectRatio.RATIO_4_3) "4:3" else "16:9"
+
+    private companion object {
+        const val TAG = "CameraCaptureController"
+    }
 }
 
 internal fun recordingTargetMs(targetDurationSec: Int): Long =
-    targetDurationSec.coerceIn(2, 10) * 1000L
+    targetDurationSec.coerceIn(1, 10) * 1000L
 
 internal fun computeDeviceRotationWithHysteresis(
     orientationDegrees: Int,

@@ -1,0 +1,13 @@
+HSPLonline/hcraft/hvlog/MainActivity;->**(**)**
+HSPLonline/hcraft/hvlog/TeamVlogApp;->**(**)**
+HSPLonline/hcraft/hvlog/ui/navigation/**->**(**)**
+HSPLonline/hcraft/hvlog/ui/projects/**->**(**)**
+HSPLonline/hcraft/hvlog/ui/theme/**->**(**)**
+HSPLonline/hcraft/hvlog/data/repository/VlogRepositoryImpl;->**(**)**
+HPLonline/hcraft/hvlog/ui/camera/**->**(**)**
+HPLonline/hcraft/hvlog/ui/timeline/**->**(**)**
+HPLonline/hcraft/hvlog/ui/common/**->**(**)**
+HPLonline/hcraft/hvlog/ui/settings/**->**(**)**
+HPLonline/hcraft/hvlog/ui/editor/**->**(**)**
+HPLonline/hcraft/hvlog/ui/export/**->**(**)**
+HPLonline/hcraft/hvlog/data/jni/**->**(**)**
