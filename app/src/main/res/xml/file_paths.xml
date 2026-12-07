@@ -8,7 +8,7 @@
         path="exports/" />
     <external-path
         name="legacy_gallery_exports"
-        path="Movies/TeamVlog/" />
+        path="Movies/hvlog/" />
     <cache-path
         name="cache"
         path="." />

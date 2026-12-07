@@ -1,10 +1,10 @@
-# TeamVlog JNI / JSON FFI Contract (v2 — Onboarding, Projects & QA Fixes)
+# hvlog JNI / JSON FFI Contract (v2 — Onboarding, Projects & QA Fixes)
 
 ## 1. Native Library & JNI Class
 
 - Shared library name: `vlog_core` (`libvlog_core.so`, loaded via `System.loadLibrary("vlog_core")`)
 - Required Android ABIs: `arm64-v8a` and `x86_64` (built into `app/src/main/jniLibs/<abi>/libvlog_core.so`)
-- Kotlin bridge object: `com.teamvlog.app.data.jni.VlogCoreBridge`
+- Kotlin bridge object: `online.hcraft.hvlog.data.jni.VlogCoreBridge`
 - All JNI functions MUST catch Rust panics (`std::panic::catch_unwind`) and return a JSON envelope rather than aborting the JVM.
 
 ## 2. Standard Response Envelope
@@ -89,8 +89,8 @@ All coordinates are normalized `0.0..=1.0` in upright display space (`rotation =
   "id": "uuid-v4",
   "collaboratorId": "device-or-member-id",
   "collaboratorName": "Henzo Gabriel",
-  "filePath": "/data/user/0/com.teamvlog.app/files/clips/uuid.mp4",
-  "thumbnailPath": "/data/user/0/com.teamvlog.app/files/clips/thumb_uuid.jpg",
+  "filePath": "/data/user/0/online.hcraft.hvlog/files/clips/uuid.mp4",
+  "thumbnailPath": "/data/user/0/online.hcraft.hvlog/files/clips/thumb_uuid.jpg",
   "recordedAtMs": 1796224553000,
   "utcOffsetSeconds": -10800,
   "durationMs": 3000,
@@ -165,7 +165,7 @@ Same as v1, plus `"projectId": "project-uuid-or-null"`.
 ### `SyncSummary`
 Same as v1.
 
-## 6. Exact JNI Methods (`com.teamvlog.app.data.jni.VlogCoreBridge`)
+## 6. Exact JNI Methods (`online.hcraft.hvlog.data.jni.VlogCoreBridge`)
 
 All 15 v1 JNI methods keep their exact signatures, with optional `projectId` in `RegisterClipRequest`, `ListClipsFilter`, `RenderPlanRequest`, `RecordExportRequest`, and `PeriodKind.Project`.
 Plus 4 new v2 JNI methods:

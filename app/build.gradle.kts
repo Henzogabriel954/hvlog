@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,12 +7,21 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val releaseSigningPropsFile = System.getenv("HVLOG_SIGNING_PROPERTIES")
+    ?.let(::file)
+    ?: file("${System.getProperty("user.home")}/.android/hvlog-signing.properties")
+val releaseSigningProps = Properties().apply {
+    if (releaseSigningPropsFile.isFile) {
+        releaseSigningPropsFile.inputStream().use(::load)
+    }
+}
+
 android {
-    namespace = "com.teamvlog.app"
+    namespace = "online.hcraft.hvlog"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.teamvlog.app"
+        applicationId = "online.hcraft.hvlog"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -21,8 +32,20 @@ android {
         }
     }
 
+    signingConfigs {
+        if (releaseSigningProps.containsKey("storeFile")) {
+            create("release") {
+                storeFile = file(releaseSigningProps.getProperty("storeFile"))
+                storePassword = releaseSigningProps.getProperty("storePassword")
+                keyAlias = releaseSigningProps.getProperty("keyAlias")
+                keyPassword = releaseSigningProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

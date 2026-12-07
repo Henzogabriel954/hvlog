@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TeamVlog"
+rootProject.name = "hvlog"
 include(":app")

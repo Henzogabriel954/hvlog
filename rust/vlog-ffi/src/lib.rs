@@ -1,4 +1,4 @@
-//! JNI bridge exposing `TeamVlog`'s SQLite core as `libvlog_core.so`.
+//! JNI bridge exposing `hvlog`'s SQLite core as `libvlog_core.so`.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -98,7 +98,7 @@ macro_rules! jni_entry {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeInit(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeInit(
         db_path: JString<'_>, device_id: JString<'_>
     ) |env| {
         let db_path = read_string(env, &db_path)?;
@@ -112,7 +112,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeRegisterClip(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeRegisterClip(
         payload: JString<'_>
     ) |env| {
         with_engine(|engine| engine.register_clip(read_json(env, &payload)?))
@@ -120,7 +120,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeMarkClipNormalized(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeMarkClipNormalized(
         payload: JString<'_>
     ) |env| {
         with_engine(|engine| engine.mark_clip_normalized(read_json(env, &payload)?))
@@ -128,7 +128,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeListClips(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeListClips(
         payload: JString<'_>
     ) |env| {
         with_engine(|engine| engine.list_clips(&read_json(env, &payload)?))
@@ -136,7 +136,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeUpdateClipTrim(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeUpdateClipTrim(
         payload: JString<'_>
     ) |env| {
         with_engine(|engine| engine.update_clip_trim(&read_json(env, &payload)?))
@@ -144,7 +144,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeDeleteClip(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeDeleteClip(
         clip_id: JString<'_>
     ) |env| {
         with_engine(|engine| engine.delete_clip(&read_string(env, &clip_id)?))
@@ -152,7 +152,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeGet24HourRing(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeGet24HourRing(
         anchor_ms: jlong, utc_offset_sec: jint
     ) |_env| {
         with_engine(|engine| engine.get_24h_ring(anchor_ms, utc_offset_sec))
@@ -160,7 +160,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeGetWidgetSnapshot(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeGetWidgetSnapshot(
         now_ms: jlong, utc_offset_sec: jint
     ) |_env| {
         with_engine(|engine| engine.get_widget_snapshot(now_ms, utc_offset_sec))
@@ -168,7 +168,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeBuildRenderPlan(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeBuildRenderPlan(
         payload: JString<'_>
     ) |env| {
         with_engine(|engine| engine.build_render_plan(&read_json(env, &payload)?))
@@ -176,7 +176,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeRecordExport(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeRecordExport(
         payload: JString<'_>
     ) |env| {
         with_engine(|engine| engine.record_export(read_json(env, &payload)?))
@@ -184,7 +184,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeListExports(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeListExports(
         limit: jint
     ) |_env| {
         with_engine(|engine| engine.list_exports(limit))
@@ -192,13 +192,13 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeGetSettings() |_env| {
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeGetSettings() |_env| {
         with_engine(|engine| engine.get_settings())
     }
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeUpdateSettings(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeUpdateSettings(
         settings: JString<'_>
     ) |env| {
         with_engine(|engine| engine.update_settings(read_json(env, &settings)?))
@@ -206,7 +206,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeComputeLandscapeCrop(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeComputeLandscapeCrop(
         width: jint, height: jint, rotation_deg: jint
     ) |_env| {
         compute_landscape_crop(width, height, rotation_deg)
@@ -214,13 +214,13 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeGetSyncSummary() |_env| {
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeGetSyncSummary() |_env| {
         with_engine(|engine| engine.get_sync_summary())
     }
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeCreateProject(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeCreateProject(
         payload: JString<'_>
     ) |env| {
         with_engine(|engine| engine.create_project(&read_json(env, &payload)?))
@@ -228,7 +228,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeUpdateProject(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeUpdateProject(
         payload: JString<'_>
     ) |env| {
         with_engine(|engine| engine.update_project(&read_json(env, &payload)?))
@@ -236,13 +236,13 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeListProjects() |_env| {
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeListProjects() |_env| {
         with_engine(|engine| engine.list_projects())
     }
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeSetActiveProject(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeSetActiveProject(
         project_id: JString<'_>
     ) |env| {
         with_engine(|engine| engine.set_active_project(&read_string(env, &project_id)?))
@@ -250,7 +250,7 @@ jni_entry! {
 }
 
 jni_entry! {
-    Java_com_teamvlog_app_data_jni_VlogCoreBridge_nativeDeleteProject(
+    Java_online_hcraft_hvlog_data_jni_VlogCoreBridge_nativeDeleteProject(
         project_id: JString<'_>
     ) |env| {
         with_engine(|engine| engine.delete_project(&read_string(env, &project_id)?))
